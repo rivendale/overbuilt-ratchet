@@ -193,13 +193,14 @@ def test_fail_closed_404_substring_and_timeout_redaction(monkeypatch) -> None:
     assert found == []
     assert not any("../bad" in ep for ep in called)
 
-    # Malformed template listing fails closed (returns None)
-    def _bad_tpl(endpoint: str) -> Any:
-        if endpoint.endswith("ISSUE_TEMPLATE"):
-            return {"unexpected": True}
-        raise FileNotFoundError(endpoint)
+    # Malformed template listing or malformed entry fails closed (returns None)
+    for bad_listing in ({"unexpected": True}, [None], [{"type": "file"}]):
+        def _bad_tpl(endpoint: str, _val=bad_listing) -> Any:
+            if endpoint.endswith("ISSUE_TEMPLATE"):
+                return _val
+            raise FileNotFoundError(endpoint)
 
-    assert scout._fetch_policy_texts(_bad_tpl, "org/ok") is None
+        assert scout._fetch_policy_texts(_bad_tpl, "org/ok") is None
 
 
 def test_cli_scout_respects_dry_run(tmp_path: Path, monkeypatch) -> None:

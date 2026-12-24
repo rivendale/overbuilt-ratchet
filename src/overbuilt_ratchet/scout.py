@@ -191,10 +191,14 @@ def _fetch_policy_texts(gh_api: GhApiFn, repo: str) -> list[str] | None:
     if not isinstance(entries, list):
         return None
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("type") != "file":
+        if not isinstance(entry, dict):
+            return None
+        if entry.get("type") != "file":
             continue
         path = entry.get("path")
-        if not isinstance(path, str) or not path.lower().endswith((".md", ".yml", ".yaml")):
+        if not isinstance(path, str) or not path:
+            return None
+        if not path.lower().endswith((".md", ".yml", ".yaml")):
             continue
         try:
             tpl = gh_api(f"repos/{repo}/contents/{path}")
