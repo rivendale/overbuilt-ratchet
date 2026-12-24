@@ -176,5 +176,5 @@ def test_cli_promote_without_approval_fails(tmp_path):
 
 
 def test_cli_unimplemented_stage_exits_2(capsys):
-    assert main(["scout", "--query", ".mcp.json"]) == 2
+    assert main(["scan"]) == 2
     assert "not implemented" in capsys.readouterr().err
