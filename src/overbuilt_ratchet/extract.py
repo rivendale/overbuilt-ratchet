@@ -16,6 +16,7 @@ Hard rules:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import Any
 
@@ -54,8 +55,8 @@ def _is_draftable_license(license_id: str | None) -> bool:
 
 
 def _short_id(prefix: str, repo: str, sha: str | None, *content_parts: str) -> str:
-    seed = "|".join([prefix, repo, sha or "", *content_parts]).encode()
-    return f"{prefix}-{hashlib.sha256(seed).hexdigest()[:12]}"
+    payload = json.dumps([prefix, repo, sha or "", *content_parts], separators=(",", ":")).encode()
+    return f"{prefix}-{hashlib.sha256(payload).hexdigest()[:12]}"
 
 
 def _safe_inline_code(text: str, limit: int = 240) -> str:
@@ -214,16 +215,19 @@ def _build_issue_draft(entry: dict[str, Any]) -> dict[str, Any] | None:
 
     count = len(eligible)
     title = f"Small CI/hygiene note ({count} pinned item{'s' if count != 1 else ''})"
+    summary = f"{count} content-verified hygiene finding(s) on {repo}"
+    body = "\n".join(lines)
+    ev_slice = evidence[:10]
     prop: dict[str, Any] = {
-        "id": _short_id("draft", repo, sha if sha_ok else None, *evidence[:10]),
+        "id": _short_id("draft", repo, sha if sha_ok else None, summary, title, body, *ev_slice),
         "kind": "repo_issue_draft",
         "source_repo": repo,
         "source_license": lic,
-        "summary": f"{count} content-verified hygiene finding(s) on {repo}",
-        "evidence": evidence[:10],
+        "summary": summary,
+        "evidence": ev_slice,
         "expected_fp_risk": "low",
         "title": title,
-        "body": "\n".join(lines),
+        "body": body,
         "status": "draft",
     }
     if sha_ok:

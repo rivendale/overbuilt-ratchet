@@ -75,6 +75,8 @@ def test_extract_enforces_agpl_secret_dedupe_and_schema_contract() -> None:
         _scan_entry("org/agpl-repo", license_id="AGPL-3.0"),
         _scan_entry("org/affero-repo", license_id="GNU Affero General Public License v3.0"),
         _scan_entry("org/none-lic", license_id=None),
+        _scan_entry("org/empty-lic", license_id=""),
+        _scan_entry("org/other-lic", license_id="OTHER"),
         _scan_entry("org/noassert-lic", license_id="NOASSERTION"),
         _scan_entry("org/truncated-repo", dedupe_status="truncated"),
         _scan_entry("org/unavailable-repo", dedupe_status="unavailable"),
@@ -115,6 +117,22 @@ def test_extract_enforces_agpl_secret_dedupe_and_schema_contract() -> None:
     assert "(at)v5" in draft["body"]
     assert "\nHappy to open a PR!" not in draft["body"]
     extract.validate_proposal(draft)
+
+    # Changing only finding detail on the same SHA/line must produce a distinct draft ID
+    alt_entry = _scan_entry(
+        "org/ok-mit",
+        findings=[
+            {
+                "kind": "unpinned_action",
+                "file": ".github/workflows/ci.yml",
+                "line": 12,
+                "detail": "unpinned GitHub Action 'actions/setup-python@v4'",
+                "verification": "content_matched",
+            }
+        ],
+    )
+    alt_draft = extract.extract([alt_entry])[0]
+    assert alt_draft["id"] != draft["id"]
 
     fp1, fp2 = proposals[1], proposals[2]
     assert fp1["id"] != fp2["id"]
