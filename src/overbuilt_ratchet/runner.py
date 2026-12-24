@@ -241,10 +241,13 @@ def _safe_clone_entry(clone_root: Path, rel_path: str, *, want_dir: bool = False
     return resolved if resolved.is_file() else None
 
 
+_QUOTED_SUBJECT_RE = re.compile(r"'([^'\n]{2,120})'")
+
+
 def verify_finding(
     clone_root: Path, finding: Any, *, line_cache: dict[Path, list[str] | None] | None = None
 ) -> dict[str, Any] | None:
-    """Verify an overbuilt finding against actual lines inside clone_root."""
+    """Verify an overbuilt finding against actual file lines inside clone_root."""
     if not isinstance(finding, dict):
         return None
     rel_file = finding.get("file")
@@ -267,27 +270,41 @@ def verify_finding(
     if lines is None:
         return None
 
+    is_secret = bool(_SECRET_KIND_RE.search(kind))
     excerpt = ""
+    verification = "location_only"
     if line is not None:
         if not isinstance(line, int) or isinstance(line, bool) or line < 1 or line > len(lines):
             return None
-        if _SECRET_KIND_RE.search(kind):
+        raw_line = lines[line - 1]
+        if is_secret:
             excerpt = "[redacted]"
+            verification = "content_redacted"
         else:
-            excerpt = _clean_excerpt(lines[line - 1])
+            subj_match = _QUOTED_SUBJECT_RE.search(detail)
+            if kind in ("unpinned_action", "unpinned_dockerfile_base"):
+                if not subj_match or subj_match.group(1).lower() not in raw_line.lower():
+                    return None
+                verification = "content_matched"
+            elif subj_match and subj_match.group(1).lower() in raw_line.lower():
+                verification = "content_matched"
+            excerpt = _clean_excerpt(raw_line)
 
+    safe_detail = "[redacted secret finding]" if is_secret else _clean_excerpt(detail, limit=240)
     return {
         "kind": kind,
         "file": rel_file.replace("\\", "/"),
         "line": line,
-        "detail": _clean_excerpt(detail, limit=240),
+        "detail": safe_detail,
         "excerpt": excerpt,
+        "verification": verification,
     }
 
 
 def _fetch_issues_paginated(gh_runner: GhRunner, repo: str) -> tuple[list[dict[str, Any]], str]:
     """Fetch open/closed issues (not PRs) across up to _MAX_ISSUE_PAGES pages."""
     issues: list[dict[str, Any]] = []
+    truncated = False
     try:
         for page in range(1, _MAX_ISSUE_PAGES + 1):
             suffix = f"&page={page}" if page > 1 else ""
@@ -301,10 +318,12 @@ def _fetch_issues_paginated(gh_runner: GhRunner, repo: str) -> tuple[list[dict[s
                     issues.append(row)
             if len(rows) < 100:
                 break
+            if page == _MAX_ISSUE_PAGES:
+                truncated = True
     except Exception as exc:
         print(f"scan: issue dedupe unavailable for {repo} ({exc})", file=sys.stderr)
         return [], "unavailable"
-    return issues, "ok"
+    return issues, "truncated" if truncated else "ok"
 
 
 def _dedupe_findings(
@@ -346,22 +365,24 @@ def _dedupe_findings(
 
 
 def _count_jobs_and_timeouts(text: str) -> tuple[int, int]:
-    """Count jobs and timeout-minutes tolerant of variable indentation and inline comments."""
+    """Count jobs and direct job-level timeout-minutes (ignores step-level timeouts)."""
     jobs_total = 0
     jobs_timeout = 0
     in_jobs = False
     job_indent: int | None = None
+    job_child_indent: int | None = None
     cur_has_timeout = False
     in_job = False
 
     def _flush() -> None:
-        nonlocal jobs_total, jobs_timeout, cur_has_timeout, in_job
+        nonlocal jobs_total, jobs_timeout, cur_has_timeout, in_job, job_child_indent
         if in_job:
             jobs_total += 1
             if cur_has_timeout:
                 jobs_timeout += 1
             cur_has_timeout = False
             in_job = False
+            job_child_indent = None
 
     for raw in text.splitlines():
         stripped = raw.strip()
@@ -380,9 +401,12 @@ def _count_jobs_and_timeouts(text: str) -> tuple[int, int]:
             _flush()
             job_indent = indent
             in_job = True
+            job_child_indent = None
             cur_has_timeout = False
         elif in_job and job_indent is not None and indent > job_indent:
-            if re.match(r"^\s+timeout-minutes\s*:", raw):
+            if job_child_indent is None or indent < job_child_indent:
+                job_child_indent = indent
+            if indent == job_child_indent and re.match(r"^\s+timeout-minutes\s*:", raw):
                 cur_has_timeout = True
     _flush()
     return jobs_total, jobs_timeout

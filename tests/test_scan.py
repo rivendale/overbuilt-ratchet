@@ -34,6 +34,11 @@ def _make_local_repo(repo_dir: Path) -> str:
                 "        steps:",
                 f"            - uses: actions/checkout@{sha_pin}",
                 "            - uses: actions/setup-python@v5",
+                "    step_only_timeout:",
+                "        runs-on: ubuntu-latest",
+                "        steps:",
+                "            - run: echo hi",
+                "              timeout-minutes: 5",
             ]
         )
         + "\n",
@@ -123,7 +128,13 @@ def test_scan_verifies_redacts_dedupes_computes_posture_and_cleans_up(tmp_path: 
                     "kind": "hardcoded_secret",
                     "file": "config.py",
                     "line": 1,
-                    "detail": "possible secret detected",
+                    "detail": "possible secret detected: sk_live_should_never_leak",
+                },
+                {
+                    "kind": "unpinned_action",
+                    "file": ".github/workflows/ci.yml",
+                    "line": 1,
+                    "detail": "unpinned GitHub Action 'actions/setup-python@v5' on wrong line",
                 },
                 {
                     "kind": "bad_path",
@@ -193,16 +204,19 @@ def test_scan_verifies_redacts_dedupes_computes_posture_and_cleans_up(tmp_path: 
     assert "unpinned_dockerfile_base" in kinds  # NOT suppressed by "Update Dockerfile docs"
     secret_f = next(f for f in res["verified_findings"] if f["kind"] == "hardcoded_secret")
     assert secret_f["excerpt"] == "[redacted]"
+    assert secret_f["detail"] == "[redacted secret finding]"
     assert "ghp_" not in json.dumps(res)
-    assert res["unverified_count"] == 3
-    # Stage alias `FROM build` is NOT counted as unpinned external image!
+    assert "sk_live_" not in json.dumps(res)
+    assert res["unverified_count"] == 4  # traversal + symlink + oob + wrong-line subject mismatch
+    # Stage alias `FROM build` is NOT counted as unpinned external image, and step-level timeout
+    # does NOT count as a job-level timeout!
     assert res["posture"] == {
         "sha_pinned_actions": 1,
         "unpinned_actions": 1,
         "workflows_with_permissions": 1,
         "workflows_total": 1,
         "jobs_with_timeout": 1,
-        "jobs_total": 1,
+        "jobs_total": 2,
         "digest_pinned_docker_froms": 1,
         "unpinned_docker_froms": 1,
     }
@@ -247,6 +261,17 @@ def test_scan_raises_on_total_failure_and_marks_unavailable_issues(tmp_path: Pat
         gh_runner=lambda ep: (_ for _ in ()).throw(RuntimeError("gh down")),
     )
     assert res[0]["issue_dedupe_status"] == "unavailable"
+
+    # Five full pages of issues/PRs marks issue_dedupe_status as truncated
+    full_page = [{"title": f"issue {i}", "body": ""} for i in range(100)]
+    res_trunc = runner.scan(
+        [cand],
+        workdir=workdir,
+        git_runner=_local_git_factory(src_repo),
+        overbuilt_runner=lambda d, b: {"findings": []},
+        gh_runner=lambda ep: full_page,
+    )
+    assert res_trunc[0]["issue_dedupe_status"] == "truncated"
 
 
 def test_cli_scan_respects_dry_run_and_preserves_output_on_error(
