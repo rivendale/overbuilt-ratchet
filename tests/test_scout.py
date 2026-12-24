@@ -148,12 +148,58 @@ def test_scout_filters_ranks_and_fails_closed() -> None:
     assert found[0].head_sha == sha_a
 
 
-def test_decode_content_rejects_malformed_base64() -> None:
+def test_decode_content_rejects_malformed_base64_and_utf8() -> None:
     assert scout._decode_content({"encoding": "base64", "content": "!!!not-base64!!!"}) == (
         False,
         "",
     )
+    bad_utf8 = base64.b64encode(b"\xff\xfe").decode("ascii")
+    assert scout._decode_content({"encoding": "base64", "content": bad_utf8}) == (False, "")
     assert scout._decode_content({"encoding": "plain", "content": "hello"}) == (False, "")
+
+
+def test_fail_closed_404_substring_and_timeout_redaction(monkeypatch) -> None:
+    import subprocess
+
+    def _timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["gh", "api", "search/code?q=secret-q"], timeout=25)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    try:
+        scout.default_gh_api("search/code?q=secret-q")
+    except RuntimeError as exc:
+        assert "secret-q" not in str(exc)
+        assert "timed out" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError on timeout")
+
+    called: list[str] = []
+
+    def _api(endpoint: str) -> Any:
+        called.append(endpoint)
+        if endpoint.startswith("search/code"):
+            return {"items": [{"repository": {"full_name": "org/project404"}},
+                              {"repository": {"full_name": "../bad"}}]}
+        if endpoint == "repos/org/project404":
+            return {"stargazers_count": 50, "pushed_at": "2026-12-22T10:00:00Z",
+                    "default_branch": "main"}
+        if endpoint == "repos/org/project404/branches/main":
+            return {"commit": {"sha": "d" * 40}}
+        if endpoint.endswith("CONTRIBUTING.md"):
+            raise RuntimeError("HTTP 500 on org/project404")
+        raise FileNotFoundError(endpoint)
+
+    found = scout.scout([".mcp.json"], gh_api=_api, now=datetime(2026, 12, 24, tzinfo=UTC))
+    assert found == []
+    assert not any("../bad" in ep for ep in called)
+
+    # Malformed template listing fails closed (returns None)
+    def _bad_tpl(endpoint: str) -> Any:
+        if endpoint.endswith("ISSUE_TEMPLATE"):
+            return {"unexpected": True}
+        raise FileNotFoundError(endpoint)
+
+    assert scout._fetch_policy_texts(_bad_tpl, "org/ok") is None
 
 
 def test_cli_scout_respects_dry_run(tmp_path: Path, monkeypatch) -> None:

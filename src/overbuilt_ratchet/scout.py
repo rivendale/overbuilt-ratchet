@@ -67,17 +67,20 @@ def _is_safe_repo(full_name: str) -> bool:
 
 def default_gh_api(endpoint: str) -> Any:
     """Invoke `gh api <endpoint>` read-only and decode JSON output (query redacted in errors)."""
-    proc = subprocess.run(
-        ["gh", "api", endpoint],
-        capture_output=True,
-        text=True,
-        timeout=25,
-        check=False,
-    )
+    safe_path = endpoint.split("?", 1)[0]
+    try:
+        proc = subprocess.run(
+            ["gh", "api", endpoint],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"gh api timed out for {safe_path}") from None
     if proc.returncode != 0:
-        safe_path = endpoint.split("?", 1)[0]
         msg = (proc.stderr or "").strip()
-        if "404" in msg or "Not Found" in msg:
+        if "HTTP 404" in msg or "Not Found" in msg:
             raise FileNotFoundError(f"gh api 404 for {safe_path}")
         raise RuntimeError(f"gh api failed ({proc.returncode}) for {safe_path}")
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
@@ -122,9 +125,9 @@ def _decode_content(payload: Any) -> tuple[bool, str]:
     compact = "".join(encoded.split())
     try:
         raw = base64.b64decode(compact, validate=True)
-    except (binascii.Error, ValueError):
+        return True, raw.decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
         return False, ""
-    return True, raw.decode("utf-8", errors="replace")
 
 
 def score_candidate(
@@ -156,7 +159,7 @@ def score_candidate(
 
 
 def _is_not_found(exc: Exception) -> bool:
-    return isinstance(exc, FileNotFoundError) or "404" in str(exc)
+    return isinstance(exc, FileNotFoundError)
 
 
 def _fetch_policy_texts(gh_api: GhApiFn, repo: str) -> list[str] | None:
@@ -185,24 +188,25 @@ def _fetch_policy_texts(gh_api: GhApiFn, repo: str) -> list[str] | None:
         if _is_not_found(exc):
             return texts
         return None
-    if isinstance(entries, list):
-        for entry in entries:
-            if not isinstance(entry, dict) or entry.get("type") != "file":
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "file":
+            continue
+        path = entry.get("path")
+        if not isinstance(path, str) or not path.lower().endswith((".md", ".yml", ".yaml")):
+            continue
+        try:
+            tpl = gh_api(f"repos/{repo}/contents/{path}")
+        except Exception as exc:
+            if _is_not_found(exc):
                 continue
-            path = entry.get("path")
-            if not isinstance(path, str) or not path.lower().endswith((".md", ".yml", ".yaml")):
-                continue
-            try:
-                tpl = gh_api(f"repos/{repo}/contents/{path}")
-            except Exception as exc:
-                if _is_not_found(exc):
-                    continue
-                return None
-            ok, decoded = _decode_content(tpl)
-            if not ok:
-                return None
-            if decoded:
-                texts.append(decoded)
+            return None
+        ok, decoded = _decode_content(tpl)
+        if not ok:
+            return None
+        if decoded:
+            texts.append(decoded)
     return texts
 
 
