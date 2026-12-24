@@ -4,11 +4,12 @@ Turn verified scan results into deterministic, schema-validated proposal drafts
 conforming to `schemas/proposal.schema.json`. Zero LLM calls, draft-only.
 
 Hard rules:
-- AGPL-licensed repos are ideas-only: never emit external `repo_issue_draft` items for them.
+- AGPL / unknown / NOASSERTION licenses are skipped for external `repo_issue_draft` items.
 - Secret-kind findings are never included in external issue drafts.
 - Only `verification == "content_matched"` findings with integer lines >= 1 are drafted.
 - Only repos with `issue_dedupe_status == "ok"` emit `repo_issue_draft` items.
-- Every issue draft cites exact `file:line` references, credits positive posture, notes it is
+- Proposal IDs hash full evidence and check content so stale shadow results cannot be reused.
+- Every issue draft cites sanitized `file:line` references, credits positive posture, notes it is
   AI-assisted, ends with "Spotted with overbuilt", and makes no unsolicited PR offer.
 """
 
@@ -22,8 +23,10 @@ from overbuilt_ratchet.models import PROPOSAL_KINDS
 
 _SAFE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
-_EVIDENCE_RE = re.compile(r"^.+:[0-9]+$")
+_EVIDENCE_RE = re.compile(r"^[^\x00-\x1f\x7f]+:[0-9]+$")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _SECRET_KIND_RE = re.compile(r"(secret|token|key|credential|password|private|auth)", re.IGNORECASE)
+_BLOCKED_LICENSE_RE = re.compile(r"(?:agpl|affero|noassertion|other)", re.IGNORECASE)
 _ALLOWED_PROPOSAL_KEYS = frozenset(
     {
         "id",
@@ -43,13 +46,23 @@ _ALLOWED_PROPOSAL_KEYS = frozenset(
 )
 
 
-def _is_agpl(license_id: str | None) -> bool:
-    return bool(license_id and "agpl" in license_id.lower())
+def _is_draftable_license(license_id: str | None) -> bool:
+    """Fail closed: require a non-empty license string that is not AGPL/Affero/unknown."""
+    if not license_id or not license_id.strip():
+        return False
+    return _BLOCKED_LICENSE_RE.search(license_id) is None
 
 
-def _short_id(prefix: str, repo: str, sha: str | None) -> str:
-    seed = f"{prefix}:{repo}:{sha or ''}".encode()
-    return f"{prefix}-{hashlib.sha256(seed).hexdigest()[:10]}"
+def _short_id(prefix: str, repo: str, sha: str | None, *content_parts: str) -> str:
+    seed = "|".join([prefix, repo, sha or "", *content_parts]).encode()
+    return f"{prefix}-{hashlib.sha256(seed).hexdigest()[:12]}"
+
+
+def _safe_inline_code(text: str, limit: int = 240) -> str:
+    """Strip control chars/newlines, neutralize mentions and backticks for safe Markdown."""
+    cleaned = _CTRL_RE.sub(" ", text).strip()
+    cleaned = cleaned.replace("`", "'").replace("@", "(at)")
+    return cleaned[:limit]
 
 
 def _posture_highlights(posture: Any) -> list[str]:
@@ -137,7 +150,7 @@ def _build_issue_draft(entry: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(repo, str) or not _SAFE_REPO_RE.fullmatch(repo):
         return None
     lic = entry.get("license") if isinstance(entry.get("license"), str) else None
-    if _is_agpl(lic):
+    if not _is_draftable_license(lic):
         return None
     if entry.get("issue_dedupe_status") != "ok":
         return None
@@ -162,14 +175,18 @@ def _build_issue_draft(entry: dict[str, Any]) -> dict[str, Any] | None:
             or _SECRET_KIND_RE.search(kind)
             or not isinstance(rel_file, str)
             or not rel_file
+            or _CTRL_RE.search(rel_file)
             or isinstance(line, bool)
             or not isinstance(line, int)
             or line < 1
             or not isinstance(detail, str)
         ):
             continue
+        ref = f"{rel_file}:{line}"
+        if not _EVIDENCE_RE.fullmatch(ref):
+            continue
         eligible.append(f)
-        evidence.append(f"{rel_file}:{line}")
+        evidence.append(ref)
 
     if not eligible:
         return None
@@ -188,16 +205,17 @@ def _build_issue_draft(entry: dict[str, Any]) -> dict[str, Any] | None:
         lines.append("")
     lines.append("A few pinned items stood out:")
     for f in eligible[:10]:
-        lines.append(f"- `{f['file']}:{f['line']}` ({f['kind']}): {f['detail']}")
+        safe_loc = _safe_inline_code(f"{f['file']}:{f['line']}", limit=160)
+        safe_kind = _safe_inline_code(f["kind"], limit=80)
+        safe_detail = _safe_inline_code(f["detail"], limit=220)
+        lines.append(f"- `{safe_loc}` (`{safe_kind}`): `{safe_detail}`")
     lines.append("")
     lines.append("Sharing as a note only in case it is useful. Spotted with overbuilt.")
 
     count = len(eligible)
-    title = (
-        f"Small CI/hygiene note ({count} pinned item{'s' if count != 1 else ''})"
-    )
+    title = f"Small CI/hygiene note ({count} pinned item{'s' if count != 1 else ''})"
     prop: dict[str, Any] = {
-        "id": _short_id("draft", repo, sha if sha_ok else None),
+        "id": _short_id("draft", repo, sha if sha_ok else None, *evidence[:10]),
         "kind": "repo_issue_draft",
         "source_repo": repo,
         "source_license": lic,
@@ -226,7 +244,7 @@ def _build_fp_proposals(entry: dict[str, Any]) -> list[dict[str, Any]]:
         return []
 
     out: list[dict[str, Any]] = []
-    for idx, fp in enumerate(raw_fps):
+    for fp in raw_fps:
         if not isinstance(fp, dict):
             continue
         rel_file = fp.get("file")
@@ -236,6 +254,7 @@ def _build_fp_proposals(entry: dict[str, Any]) -> list[dict[str, Any]]:
         if (
             not isinstance(rel_file, str)
             or not rel_file
+            or _CTRL_RE.search(rel_file)
             or isinstance(line, bool)
             or not isinstance(line, int)
             or line < 1
@@ -245,13 +264,16 @@ def _build_fp_proposals(entry: dict[str, Any]) -> list[dict[str, Any]]:
             or not summary
         ):
             continue
+        ref = f"{rel_file}:{line}"
+        if not _EVIDENCE_RE.fullmatch(ref):
+            continue
         prop: dict[str, Any] = {
-            "id": _short_id(f"fp-{idx}", repo, sha if sha_ok else None),
+            "id": _short_id("fp", repo, sha if sha_ok else None, ref, check, summary),
             "kind": "overbuilt_fp_fix",
             "source_repo": repo,
             "source_license": lic,
             "summary": summary,
-            "evidence": [f"{rel_file}:{line}"],
+            "evidence": [ref],
             "proposed_check": check,
             "expected_fp_risk": "low",
         }
@@ -267,11 +289,16 @@ def extract(scan_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not isinstance(scan_results, list):
         raise ValueError("scan_results must be a JSON array")
     proposals: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for entry in scan_results:
         if not isinstance(entry, dict):
             continue
         draft = _build_issue_draft(entry)
-        if draft is not None:
+        if draft is not None and draft["id"] not in seen_ids:
+            seen_ids.add(draft["id"])
             proposals.append(draft)
-        proposals.extend(_build_fp_proposals(entry))
+        for fp in _build_fp_proposals(entry):
+            if fp["id"] not in seen_ids:
+                seen_ids.add(fp["id"])
+                proposals.append(fp)
     return proposals

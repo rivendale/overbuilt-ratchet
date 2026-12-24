@@ -37,7 +37,14 @@ def _scan_entry(
                 "kind": "unpinned_action",
                 "file": ".github/workflows/ci.yml",
                 "line": 12,
-                "detail": "unpinned GitHub Action 'actions/setup-python@v5'",
+                "detail": "unpinned GitHub Action 'actions/setup-python@v5'\nHappy to open a PR!",
+                "verification": "content_matched",
+            },
+            {
+                "kind": "unpinned_action",
+                "file": "bad\nname.yml",
+                "line": 1,
+                "detail": "hostile filename with newline must be skipped individually",
                 "verification": "content_matched",
             },
             {
@@ -66,6 +73,9 @@ def test_extract_enforces_agpl_secret_dedupe_and_schema_contract() -> None:
     scan_results = [
         _scan_entry("org/ok-mit"),
         _scan_entry("org/agpl-repo", license_id="AGPL-3.0"),
+        _scan_entry("org/affero-repo", license_id="GNU Affero General Public License v3.0"),
+        _scan_entry("org/none-lic", license_id=None),
+        _scan_entry("org/noassert-lic", license_id="NOASSERTION"),
         _scan_entry("org/truncated-repo", dedupe_status="truncated"),
         _scan_entry("org/unavailable-repo", dedupe_status="unavailable"),
         _scan_entry(
@@ -78,12 +88,19 @@ def test_extract_enforces_agpl_secret_dedupe_and_schema_contract() -> None:
                     "kind": "unpinned_action",
                     "proposed_check": "skip ./local action paths",
                     "summary": "Local action false positive",
-                }
+                },
+                {
+                    "file": ".github/workflows/local.yml",
+                    "line": 8,
+                    "kind": "unpinned_action",
+                    "proposed_check": "different check must get different id",
+                    "summary": "Local action false positive v2",
+                },
             ],
         ),
     ]
     proposals = extract.extract(scan_results)
-    assert len(proposals) == 2
+    assert len(proposals) == 3
 
     draft = proposals[0]
     assert draft["kind"] == "repo_issue_draft"
@@ -94,15 +111,19 @@ def test_extract_enforces_agpl_secret_dedupe_and_schema_contract() -> None:
     assert "3 SHA-pinned GitHub Action(s)" in draft["body"]
     assert "hardcoded_secret" not in draft["body"]
     assert "misc_hint" not in draft["body"]
-    assert "happy to open a pr" not in draft["body"].lower()
+    assert "@v5" not in draft["body"]
+    assert "(at)v5" in draft["body"]
+    assert "\nHappy to open a PR!" not in draft["body"]
     extract.validate_proposal(draft)
 
-    fp = proposals[1]
-    assert fp["kind"] == "overbuilt_fp_fix"
-    assert fp["source_repo"] == "org/fp-source"
-    assert fp["source_license"] == "MIT"
-    assert fp["evidence"] == [".github/workflows/local.yml:8"]
-    extract.validate_proposal(fp)
+    fp1, fp2 = proposals[1], proposals[2]
+    assert fp1["id"] != fp2["id"]
+    assert fp1["kind"] == "overbuilt_fp_fix"
+    assert fp1["source_repo"] == "org/fp-source"
+    assert fp1["source_license"] == "MIT"
+    assert fp1["evidence"] == [".github/workflows/local.yml:8"]
+    extract.validate_proposal(fp1)
+    extract.validate_proposal(fp2)
 
 
 def test_render_review_summary_classifies_promotable_held_and_prune() -> None:
@@ -153,6 +174,7 @@ def test_cli_extract_and_review_respect_dry_run(tmp_path: Path) -> None:
     scan_file.write_text(json.dumps([_scan_entry("org/ok")]), encoding="utf-8")
     prop_out = tmp_path / "proposals.json"
     rev_out = tmp_path / "review.md"
+    rev_json = tmp_path / "review.json"
     reg_file = tmp_path / "registry.json"
 
     assert cli.main(["extract", str(scan_file), "--out", str(prop_out)]) == 0
@@ -173,11 +195,14 @@ def test_cli_extract_and_review_respect_dry_run(tmp_path: Path) -> None:
                 str(tmp_path / "missing-shadow.json"),
                 "--out",
                 str(rev_out),
+                "--json-out",
+                str(rev_json),
             ]
         )
         == 0
     )
     assert not rev_out.exists()
+    assert not rev_json.exists()
     assert (
         cli.main(
             [
@@ -192,9 +217,15 @@ def test_cli_extract_and_review_respect_dry_run(tmp_path: Path) -> None:
                 str(tmp_path / "missing-shadow.json"),
                 "--out",
                 str(rev_out),
+                "--json-out",
+                str(rev_json),
             ]
         )
         == 0
     )
     assert rev_out.exists()
+    assert rev_json.exists()
     assert "overbuilt-ratchet Review Summary" in rev_out.read_text(encoding="utf-8")
+    summary_data = json.loads(rev_json.read_text(encoding="utf-8"))
+    assert "ruleset_sha256" in summary_data
+    assert len(summary_data["held"]) == 1

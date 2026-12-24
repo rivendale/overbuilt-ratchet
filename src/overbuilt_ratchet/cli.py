@@ -119,6 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=".ratchet/review.md",
         help="output Markdown path (written with --no-dry-run)",
     )
+    p_review.add_argument(
+        "--json-out",
+        default=".ratchet/review.json",
+        help="output JSON summary path (written with --no-dry-run)",
+    )
     return parser
 
 
@@ -167,21 +172,27 @@ def _run_ratchet(args: argparse.Namespace) -> int:
                 if args.metrics
                 else None
             )
-            md_text, _ = ratchet.render_review_summary(
+            md_text, summary_json = ratchet.render_review_summary(
                 reg, proposals, shadow_rows, rule_metrics=metrics
             )
             if not args.dry_run:
                 out_path = Path(args.out)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_text(md_text, encoding="utf-8")
+                json_out = Path(args.json_out)
+                json_out.parent.mkdir(parents=True, exist_ok=True)
+                json_out.write_text(json.dumps(summary_json, indent=2) + "\n", encoding="utf-8")
         except (OSError, ValueError) as exc:
             print(f"ratchet review: {exc}", file=sys.stderr)
             return 1
         print(md_text, end="")
         if args.dry_run:
-            print(f"ratchet review: dry-run (pass --no-dry-run to write {args.out})")
+            print(
+                f"ratchet review: dry-run"
+                f" (pass --no-dry-run to write {args.out} and {args.json_out})"
+            )
         else:
-            print(f"ratchet review: wrote {args.out}")
+            print(f"ratchet review: wrote {args.out} and {args.json_out}")
         return 0
 
     try:
