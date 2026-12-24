@@ -253,6 +253,64 @@ def test_shadow_test_rejects_sha_mismatch_and_malformed_findings(tmp_path: Path)
         shadow.shadow_test(prop, corpus=corpus, baseline=base, candidate_findings=cand)
 
 
+    # Missing SHA on saved findings must fail closed (never bypass pin verification)
+    base.write_text(
+        json.dumps(
+            {
+                "org/source": {"findings": []},
+                "org/heldout-clean": {"sha": "b" * 40, "findings": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    cand.write_text(
+        json.dumps(
+            {
+                "org/source": {"sha": "a" * 40, "findings": []},
+                "org/heldout-clean": {"sha": "b" * 40, "findings": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="SHA mismatch or missing"):
+        shadow.shadow_test(prop, corpus=corpus, baseline=base, candidate_findings=cand)
+
+    # Multiple finding kinds removed at one evidence line counts extra removals as regressions
+    tp, fp, reg = shadow._classify_diff(
+        Proposal(
+            id="fp-multi",
+            kind="overbuilt_fp_fix",
+            source_repo="org/source",
+            summary="s",
+            evidence=("ci.yml:5",),
+        ),
+        {("rule_a", "ci.yml", 5), ("rule_b", "ci.yml", 5)},
+        set(),
+        "org/source",
+    )
+    assert (tp, fp, reg) == (1, 0, 1)
+
+
+def test_make_bin_candidate_runner_resolves_before_clone(tmp_path: Path, monkeypatch) -> None:
+    op_dir = tmp_path / "op"
+    op_dir.mkdir()
+    real_bin = op_dir / "cand"
+    real_bin.write_text('#!/bin/sh\necho \'{"findings": [{"kind":"real","file":"a","line":1}]}\'\n')
+    real_bin.chmod(0o755)
+
+    clone_dir = tmp_path / "clone"
+    clone_dir.mkdir()
+    decoy = clone_dir / "cand"
+    decoy.write_text('#!/bin/sh\necho \'{"findings": [{"kind":"decoy","file":"a","line":1}]}\'\n')
+    decoy.chmod(0o755)
+
+    monkeypatch.chdir(op_dir)
+    c_run = shadow.make_bin_candidate_runner("./cand")
+    prop = Proposal(id="p", kind="overbuilt_new_rule", source_repo="org/a", summary="s")
+    out = c_run(prop, clone_dir, "a" * 40, {"repo": "org/a"})
+    assert out["findings"][0]["kind"] == "real"
+
+
 def test_runner_redacts_sk_live_in_non_secret_excerpt() -> None:
     token = "sk_" + "live_" + ("0" * 24)
     line = f'STRIPE = "{token}"'

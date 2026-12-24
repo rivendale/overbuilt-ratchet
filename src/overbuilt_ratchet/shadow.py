@@ -146,13 +146,25 @@ def load_proposals(path: Path) -> list[Proposal]:
 
 
 def make_bin_candidate_runner(candidate_bin: str) -> CandidateEvalRunner:
-    """Build a read-only candidate runner backed by a candidate `overbuilt`-compatible binary."""
+    """Build a read-only candidate runner backed by a resolved absolute executable path."""
+    import os
+
+    if os.sep in candidate_bin or (os.altsep and os.altsep in candidate_bin):
+        resolved = Path(candidate_bin).resolve()
+        if not resolved.is_file() or not os.access(resolved, os.X_OK):
+            raise ValueError(f"candidate binary is not an executable file: {candidate_bin!r}")
+        bin_path = str(resolved)
+    else:
+        found = shutil.which(candidate_bin)
+        if not found:
+            raise ValueError(f"candidate binary not found on PATH: {candidate_bin!r}")
+        bin_path = str(Path(found).resolve())
 
     def _run(
         proposal: Proposal, clone_dir: Path, base_commit: str, entry: dict[str, Any]
     ) -> dict[str, Any]:
         proc = subprocess.run(
-            [candidate_bin, "audit", "--json", "--base", base_commit],
+            [bin_path, "audit", "--json", "--base", base_commit],
             cwd=str(clone_dir),
             env=runner._sanitized_git_env(),
             capture_output=True,
@@ -279,10 +291,20 @@ def _classify_diff(
     if proposal.kind == "overbuilt_fp_fix":
         tp = 0
         reg = 0
-        for key in removed:
+        matched_locs: set[tuple[str, int]] = set()
+        for key in sorted(removed):
             loc = (key[1], key[2])
-            if repo_name == proposal.source_repo and evidence_locs and loc in evidence_locs:
-                tp += 1
+            if (
+                repo_name == proposal.source_repo
+                and evidence_locs
+                and loc in evidence_locs
+            ):
+                # Fail closed if >1 distinct finding kind was removed at the same evidence line.
+                if loc in matched_locs:
+                    reg += 1
+                else:
+                    matched_locs.add(loc)
+                    tp += 1
             else:
                 reg += 1
         fp = len(added)
@@ -292,10 +314,16 @@ def _classify_diff(
     regressions = len(removed)
     tp = 0
     fp = 0
-    for key in added:
+    matched_locs = set()
+    for key in sorted(added):
         loc = (key[1], key[2])
         if repo_name == proposal.source_repo and evidence_locs and loc in evidence_locs:
-            tp += 1
+            # Fail closed if >1 distinct finding kind was added at the same evidence line.
+            if loc in matched_locs:
+                fp += 1
+            else:
+                matched_locs.add(loc)
+                tp += 1
         else:
             fp += 1
     return tp, fp, regressions
@@ -342,17 +370,17 @@ def shadow_test(
         try:
             saved_base = baseline_map.get(repo_name)
             if saved_base is not None:
-                if saved_base.get("sha") is not None and saved_base["sha"] != repo_sha:
+                if saved_base.get("sha") != repo_sha:
                     raise ValueError(
-                        f"baseline SHA mismatch for {repo_name}: "
-                        f"{saved_base['sha']} != {repo_sha}"
+                        f"baseline SHA mismatch or missing for {repo_name}: "
+                        f"{saved_base.get('sha')} != {repo_sha}"
                     )
             saved_cand = cand_map.get(repo_name) if candidate_runner is None else None
             if saved_cand is not None:
-                if saved_cand.get("sha") is not None and saved_cand["sha"] != repo_sha:
+                if saved_cand.get("sha") != repo_sha:
                     raise ValueError(
-                        f"candidate SHA mismatch for {repo_name}: "
-                        f"{saved_cand['sha']} != {repo_sha}"
+                        f"candidate SHA mismatch or missing for {repo_name}: "
+                        f"{saved_cand.get('sha')} != {repo_sha}"
                     )
 
             need_clone = saved_base is None or candidate_runner is not None
