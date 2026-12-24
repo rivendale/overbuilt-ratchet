@@ -252,6 +252,10 @@ def compute_diff_sha256(diff_text: str | bytes) -> str:
             raise RatchetError("diff_text is not valid UTF-8") from exc
     elif isinstance(diff_text, (bytes, bytearray)):
         raw = bytes(diff_text)
+        try:
+            raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise RatchetError("diff_text is not valid UTF-8") from exc
     else:
         raise RatchetError("diff_text must be str or bytes")
     return hashlib.sha256(raw).hexdigest()
@@ -319,9 +323,11 @@ def verify_verdict_binding(
         return False, str(exc)
     if stored_diff != actual_diff:
         return False, f"diff_sha256 mismatch (stored {stored_diff[:12]}, actual {actual_diff[:12]})"
+    stored_rules = record.get("ruleset_sha256")
+    if stored_rules is not None and not _is_sha256_hex(stored_rules):
+        return False, "missing or malformed ruleset_sha256"
     if expected_ruleset_sha256 is not None:
-        stored_rules = record.get("ruleset_sha256")
-        if not _is_sha256_hex(stored_rules):
+        if stored_rules is None:
             return False, "missing or malformed ruleset_sha256"
         if stored_rules != expected_ruleset_sha256:
             return False, "ruleset_sha256 mismatch"

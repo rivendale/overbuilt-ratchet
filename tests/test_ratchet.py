@@ -240,6 +240,25 @@ def test_verdict_diff_sha256_binding_and_fail_closed():
     assert ok is False
     assert "not valid UTF-8" in msg
 
+    ok, msg = verify_verdict_binding(rec, b"+\xff")
+    assert ok is False
+    assert "not valid UTF-8" in msg
+
+    with pytest.raises(RatchetError, match="not valid UTF-8"):
+        bind_verdict_to_diff("CLEAN", b"+\xff", reviewer="claude")
+
+    ok, msg = verify_verdict_binding(
+        {
+            "verdict": "CLEAN",
+            "reviewer": "claude",
+            "diff_sha256": compute_diff_sha256(diff),
+            "ruleset_sha256": "bad",
+        },
+        diff,
+    )
+    assert ok is False
+    assert "missing or malformed ruleset_sha256" in msg
+
     ok, msg = verify_verdict_binding(
         {"verdict": "CLEAN", "reviewer": "claude", "diff_sha256": "bad"}, diff
     )
