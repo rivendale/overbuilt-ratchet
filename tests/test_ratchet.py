@@ -194,11 +194,13 @@ def test_cli_unknown_command_fails():
 
 def test_verdict_diff_sha256_binding_and_fail_closed():
     diff = "diff --git a/a.py b/a.py\n+x = 1\n"
+    diff_bytes = diff.encode("utf-8")
     rules_hash = hashlib.sha256(b"rules").hexdigest()
     rec = bind_verdict_to_diff("clean", diff, reviewer="claude-reviewer", ruleset_sha256=rules_hash)
     assert rec["verdict"] == "CLEAN"
-    assert rec["diff_sha256"] == compute_diff_sha256(diff)
+    assert rec["diff_sha256"] == compute_diff_sha256(diff_bytes)
     assert verify_verdict_binding(rec, diff, expected_ruleset_sha256=rules_hash) == (True, "ok")
+    assert verify_verdict_binding(rec, diff_bytes) == (True, "ok")
 
     ok, msg = verify_verdict_binding(rec, diff + "+y = 2\n")
     assert ok is False
@@ -208,7 +210,39 @@ def test_verdict_diff_sha256_binding_and_fail_closed():
     assert ok is False
     assert "ruleset_sha256 mismatch" in msg
 
-    ok, msg = verify_verdict_binding({"verdict": "CLEAN", "diff_sha256": "bad"}, diff)
+    ok, msg = verify_verdict_binding(
+        {"verdict": "CLEAN", "reviewer": "claude", "diff_sha256": compute_diff_sha256(diff)},
+        diff,
+        expected_ruleset_sha256=rules_hash,
+    )
+    assert ok is False
+    assert "missing or malformed ruleset_sha256" in msg
+
+    ok, msg = verify_verdict_binding({"diff_sha256": compute_diff_sha256(diff)}, diff)
+    assert ok is False
+    assert "missing or empty verdict" in msg
+
+    ok, msg = verify_verdict_binding(
+        {"verdict": "CLEAN", "reviewer": "   ", "diff_sha256": compute_diff_sha256(diff)}, diff
+    )
+    assert ok is False
+    assert "missing or empty reviewer" in msg
+
+    ok, msg = verify_verdict_binding("not-a-dict", diff)  # type: ignore[arg-type]
+    assert ok is False
+    assert "invalid verdict record" in msg
+
+    ok, msg = verify_verdict_binding(rec, None)  # type: ignore[arg-type]
+    assert ok is False
+    assert "must be str or bytes" in msg
+
+    ok, msg = verify_verdict_binding(rec, "\ud800")
+    assert ok is False
+    assert "not valid UTF-8" in msg
+
+    ok, msg = verify_verdict_binding(
+        {"verdict": "CLEAN", "reviewer": "claude", "diff_sha256": "bad"}, diff
+    )
     assert ok is False
     assert "malformed diff_sha256" in msg
 

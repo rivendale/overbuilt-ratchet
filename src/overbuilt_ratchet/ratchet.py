@@ -245,7 +245,15 @@ def render_review_summary(
 
 def compute_diff_sha256(diff_text: str | bytes) -> str:
     """Return lowercase 64-char SHA-256 hex digest of a review diff."""
-    raw = diff_text.encode("utf-8") if isinstance(diff_text, str) else diff_text
+    if isinstance(diff_text, str):
+        try:
+            raw = diff_text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RatchetError("diff_text is not valid UTF-8") from exc
+    elif isinstance(diff_text, (bytes, bytearray)):
+        raw = bytes(diff_text)
+    else:
+        raise RatchetError("diff_text must be str or bytes")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -287,13 +295,28 @@ def verify_verdict_binding(
     *,
     expected_ruleset_sha256: str | None = None,
 ) -> tuple[bool, str]:
-    """Fail-closed check that a stored verdict matches the current diff (and optional ruleset)."""
+    """Fail-closed check that a stored verdict record is bound to the current diff.
+
+    Returns ``(True, "ok")`` when the record carries non-empty ``verdict`` and
+    ``reviewer`` strings and its ``diff_sha256`` (and optional
+    ``ruleset_sha256``) matches. ``True`` indicates integrity binding only,
+    not approval (a ``FINDINGS`` record also binds validly).
+    """
     if not isinstance(record, dict):
         return False, "invalid verdict record"
+    verdict = record.get("verdict")
+    if not isinstance(verdict, str) or not verdict.strip():
+        return False, "missing or empty verdict"
+    reviewer = record.get("reviewer")
+    if not isinstance(reviewer, str) or not reviewer.strip():
+        return False, "missing or empty reviewer"
     stored_diff = record.get("diff_sha256")
     if not _is_sha256_hex(stored_diff):
         return False, "missing or malformed diff_sha256"
-    actual_diff = compute_diff_sha256(diff_text)
+    try:
+        actual_diff = compute_diff_sha256(diff_text)
+    except RatchetError as exc:
+        return False, str(exc)
     if stored_diff != actual_diff:
         return False, f"diff_sha256 mismatch (stored {stored_diff[:12]}, actual {actual_diff[:12]})"
     if expected_ruleset_sha256 is not None:
