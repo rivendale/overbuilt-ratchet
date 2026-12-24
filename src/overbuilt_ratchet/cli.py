@@ -47,6 +47,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan = sub.add_parser("scan", help="stage 2a: run overbuilt read-only on candidates")
     p_scan.add_argument("candidates", nargs="?", default="candidates.json")
     p_scan.add_argument("--top", type=int, default=10)
+    p_scan.add_argument(
+        "--out",
+        default=".ratchet/scan.json",
+        help="output JSON path (written with --no-dry-run)",
+    )
+    p_scan.add_argument(
+        "--workdir",
+        default=".ratchet/tmp",
+        help="temp directory for isolated shallow clones",
+    )
 
     p_extract = sub.add_parser("extract", help="stage 2b: build structured proposals")
     p_extract.add_argument("scan_results", nargs="?", default=".ratchet/scan.json")
@@ -161,8 +171,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path.write_text(payload, encoding="utf-8")
             print(f"scout: wrote {len(candidates)} candidate(s) to {out_path}")
         return 0
+    if args.command == "scan":
+        try:
+            cands = runner.load_candidates(Path(args.candidates))
+            results = runner.scan(cands, workdir=Path(args.workdir), top=args.top)
+            if not args.dry_run:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"scan: {exc}", file=sys.stderr)
+            return 1
+        for r in results:
+            print(
+                f"{r['repo']}@{r['head_sha'][:8]}"
+                f"\tfindings={len(r['verified_findings'])}"
+                f"\tdeduped={r['deduped_count']}"
+                f"\tunverified={r['unverified_count']}"
+            )
+        if args.dry_run:
+            print(
+                f"scan: {len(results)} repo(s) scanned"
+                f" (dry-run; pass --no-dry-run to write {args.out})"
+            )
+        else:
+            print(f"scan: wrote {len(results)} repo result(s) to {args.out}")
+        return 0
     # Import-time references keep the stage modules wired for Gemini's implementation.
-    _ = (runner, extract, shadow)
+    _ = (extract, shadow)
     return _not_implemented(args.command)
 
 
