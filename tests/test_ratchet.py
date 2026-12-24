@@ -13,6 +13,9 @@ from overbuilt_ratchet.ratchet import (
     CapExceeded,
     RatchetError,
     Registry,
+    bind_verdict_to_diff,
+    compute_diff_sha256,
+    verify_verdict_binding,
 )
 
 
@@ -187,3 +190,27 @@ def test_cli_unknown_command_fails():
     with pytest.raises(SystemExit) as exc:
         main(["no-such-stage"])
     assert exc.value.code == 2
+
+
+def test_verdict_diff_sha256_binding_and_fail_closed():
+    diff = "diff --git a/a.py b/a.py\n+x = 1\n"
+    rules_hash = hashlib.sha256(b"rules").hexdigest()
+    rec = bind_verdict_to_diff("clean", diff, reviewer="claude-reviewer", ruleset_sha256=rules_hash)
+    assert rec["verdict"] == "CLEAN"
+    assert rec["diff_sha256"] == compute_diff_sha256(diff)
+    assert verify_verdict_binding(rec, diff, expected_ruleset_sha256=rules_hash) == (True, "ok")
+
+    ok, msg = verify_verdict_binding(rec, diff + "+y = 2\n")
+    assert ok is False
+    assert "diff_sha256 mismatch" in msg
+
+    ok, msg = verify_verdict_binding(rec, diff, expected_ruleset_sha256="0" * 64)
+    assert ok is False
+    assert "ruleset_sha256 mismatch" in msg
+
+    ok, msg = verify_verdict_binding({"verdict": "CLEAN", "diff_sha256": "bad"}, diff)
+    assert ok is False
+    assert "malformed diff_sha256" in msg
+
+    with pytest.raises(RatchetError):
+        bind_verdict_to_diff("CLEAN", diff, reviewer="claude", ruleset_sha256="NOT_HEX")

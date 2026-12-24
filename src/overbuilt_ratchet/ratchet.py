@@ -198,9 +198,7 @@ def render_review_summary(
         ):
             reasons.append(f"no hits in {stale_days}d")
         if reasons:
-            prune_candidates.append(
-                {"scope": card.scope, "id": card.id, "reasons": reasons}
-            )
+            prune_candidates.append({"scope": card.scope, "id": card.id, "reasons": reasons})
 
     summary_json = {
         "ruleset_sha256": registry.ruleset_hash(),
@@ -230,8 +228,7 @@ def render_review_summary(
     if held:
         for item in held:
             lines.append(
-                f"- `{item['id']}` ({item['kind']} from `{item['source_repo']}`)"
-                f" — {item['reason']}"
+                f"- `{item['id']}` ({item['kind']} from `{item['source_repo']}`) — {item['reason']}"
             )
     else:
         lines.append("- None")
@@ -239,10 +236,70 @@ def render_review_summary(
     lines.extend(["", f"## Pruning Candidates ({len(prune_candidates)})"])
     if prune_candidates:
         for item in prune_candidates:
-            lines.append(
-                f"- `{item['scope']}:{item['id']}` — {', '.join(item['reasons'])}"
-            )
+            lines.append(f"- `{item['scope']}:{item['id']}` — {', '.join(item['reasons'])}")
     else:
         lines.append("- None")
 
     return "\n".join(lines) + "\n", summary_json
+
+
+def compute_diff_sha256(diff_text: str | bytes) -> str:
+    """Return lowercase 64-char SHA-256 hex digest of a review diff."""
+    raw = diff_text.encode("utf-8") if isinstance(diff_text, str) else diff_text
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _is_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
+def bind_verdict_to_diff(
+    verdict: str,
+    diff_text: str | bytes,
+    *,
+    reviewer: str,
+    ruleset_sha256: str | None = None,
+) -> dict[str, str]:
+    """Bind a review verdict to the exact SHA-256 of the reviewed diff."""
+    if not isinstance(verdict, str) or not verdict.strip():
+        raise RatchetError("verdict must be a non-empty string")
+    if not isinstance(reviewer, str) or not reviewer.strip():
+        raise RatchetError("reviewer must be a non-empty string")
+    record = {
+        "verdict": verdict.strip().upper(),
+        "reviewer": reviewer.strip(),
+        "diff_sha256": compute_diff_sha256(diff_text),
+    }
+    if ruleset_sha256 is not None:
+        if not _is_sha256_hex(ruleset_sha256):
+            raise RatchetError("ruleset_sha256 must be a lowercase 64-char hex digest")
+        record["ruleset_sha256"] = ruleset_sha256
+    return record
+
+
+def verify_verdict_binding(
+    record: dict,
+    diff_text: str | bytes,
+    *,
+    expected_ruleset_sha256: str | None = None,
+) -> tuple[bool, str]:
+    """Fail-closed check that a stored verdict matches the current diff (and optional ruleset)."""
+    if not isinstance(record, dict):
+        return False, "invalid verdict record"
+    stored_diff = record.get("diff_sha256")
+    if not _is_sha256_hex(stored_diff):
+        return False, "missing or malformed diff_sha256"
+    actual_diff = compute_diff_sha256(diff_text)
+    if stored_diff != actual_diff:
+        return False, f"diff_sha256 mismatch (stored {stored_diff[:12]}, actual {actual_diff[:12]})"
+    if expected_ruleset_sha256 is not None:
+        stored_rules = record.get("ruleset_sha256")
+        if not _is_sha256_hex(stored_rules):
+            return False, "missing or malformed ruleset_sha256"
+        if stored_rules != expected_ruleset_sha256:
+            return False, "ruleset_sha256 mismatch"
+    return True, "ok"
