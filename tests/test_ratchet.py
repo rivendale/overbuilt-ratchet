@@ -176,5 +176,5 @@ def test_cli_promote_without_approval_fails(tmp_path):
 
 
 def test_cli_unimplemented_stage_exits_2(capsys):
-    assert main(["scan"]) == 2
+    assert main(["extract"]) == 2
     assert "not implemented" in capsys.readouterr().err
