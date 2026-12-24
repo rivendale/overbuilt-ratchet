@@ -77,6 +77,9 @@ def test_extract_enforces_agpl_secret_dedupe_and_schema_contract() -> None:
         _scan_entry("org/none-lic", license_id=None),
         _scan_entry("org/empty-lic", license_id=""),
         _scan_entry("org/other-lic", license_id="OTHER"),
+        _scan_entry("org/unknown-lic", license_id="UNKNOWN"),
+        _scan_entry("org/unknown-ws-lic", license_id=" unknown "),
+        _scan_entry("org/none-str-lic", license_id="NONE"),
         _scan_entry("org/noassert-lic", license_id="NOASSERTION"),
         _scan_entry("org/truncated-repo", dedupe_status="truncated"),
         _scan_entry("org/unavailable-repo", dedupe_status="unavailable"),
@@ -247,3 +250,65 @@ def test_cli_extract_and_review_respect_dry_run(tmp_path: Path) -> None:
     summary_data = json.loads(rev_json.read_text(encoding="utf-8"))
     assert "ruleset_sha256" in summary_data
     assert len(summary_data["held"]) == 1
+
+
+def test_extract_long_path_preserves_line_and_truncates_over_ten() -> None:
+    long_path = "a/" * 90 + "workflow.yml"
+    findings = [
+        {
+            "kind": "unpinned_action",
+            "file": long_path,
+            "line": 42,
+            "detail": f"finding {i}",
+            "verification": "content_matched",
+        }
+        for i in range(12)
+    ]
+    proposals = extract.extract([_scan_entry("org/many", findings=findings)])
+    assert len(proposals) == 1
+    draft = proposals[0]
+    assert ":42`" in draft["body"]
+    assert "... and 2 more items." in draft["body"]
+    assert draft["title"] == "Small CI/hygiene note (12 pinned items)"
+    extract.validate_proposal(draft)
+
+
+def test_cli_review_warns_missing_proposals_and_rejects_bad_metrics(tmp_path: Path, capsys) -> None:
+    reg_file = tmp_path / "registry.json"
+    missing_props = tmp_path / "does-not-exist.json"
+    bad_metrics = tmp_path / "metrics.json"
+    bad_metrics.write_text("[]", encoding="utf-8")
+
+    assert (
+        cli.main(
+            [
+                "ratchet",
+                "--registry",
+                str(reg_file),
+                "review",
+                "--proposals",
+                str(missing_props),
+            ]
+        )
+        == 0
+    )
+    err = capsys.readouterr().err
+    assert "warning: proposals file not found" in err
+
+    assert (
+        cli.main(
+            [
+                "ratchet",
+                "--registry",
+                str(reg_file),
+                "review",
+                "--proposals",
+                str(missing_props),
+                "--metrics",
+                str(bad_metrics),
+            ]
+        )
+        == 1
+    )
+    err = capsys.readouterr().err
+    assert "expected JSON object" in err

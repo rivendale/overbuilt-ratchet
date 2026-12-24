@@ -51,6 +51,8 @@ def _is_draftable_license(license_id: str | None) -> bool:
     """Fail closed: require a non-empty license string that is not AGPL/Affero/unknown."""
     if not license_id or not license_id.strip():
         return False
+    if license_id.strip().lower() in {"unknown", "none"}:
+        return False
     return _BLOCKED_LICENSE_RE.search(license_id) is None
 
 
@@ -206,10 +208,16 @@ def _build_issue_draft(entry: dict[str, Any]) -> dict[str, Any] | None:
         lines.append("")
     lines.append("A few pinned items stood out:")
     for f in eligible[:10]:
-        safe_loc = _safe_inline_code(f"{f['file']}:{f['line']}", limit=160)
+        line_suffix = f":{f['line']}"
+        path_limit = max(1, 160 - len(line_suffix))
+        safe_path = _safe_inline_code(f["file"], limit=path_limit)
+        safe_loc = f"{safe_path}{line_suffix}"
         safe_kind = _safe_inline_code(f["kind"], limit=80)
         safe_detail = _safe_inline_code(f["detail"], limit=220)
         lines.append(f"- `{safe_loc}` (`{safe_kind}`): `{safe_detail}`")
+    remaining = len(eligible) - 10
+    if remaining > 0:
+        lines.append(f"- ... and {remaining} more item{'s' if remaining != 1 else ''}.")
     lines.append("")
     lines.append("Sharing as a note only in case it is useful. Spotted with overbuilt.")
 

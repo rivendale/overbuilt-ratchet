@@ -154,11 +154,14 @@ def _run_ratchet(args: argparse.Namespace) -> int:
     if action == "review":
         try:
             prop_path = Path(args.proposals)
-            proposals = (
-                json.loads(prop_path.read_text(encoding="utf-8"))
-                if prop_path.exists()
-                else []
-            )
+            if not prop_path.exists():
+                print(
+                    f"ratchet review: warning: proposals file not found: {prop_path}",
+                    file=sys.stderr,
+                )
+                proposals = []
+            else:
+                proposals = json.loads(prop_path.read_text(encoding="utf-8"))
             if not isinstance(proposals, list):
                 raise ValueError(f"{prop_path}: expected JSON array")
             shadow_path = Path(args.shadow)
@@ -172,6 +175,8 @@ def _run_ratchet(args: argparse.Namespace) -> int:
                 if args.metrics
                 else None
             )
+            if metrics is not None and not isinstance(metrics, dict):
+                raise ValueError(f"{args.metrics}: expected JSON object")
             md_text, summary_json = ratchet.render_review_summary(
                 reg, proposals, shadow_rows, rule_metrics=metrics
             )
