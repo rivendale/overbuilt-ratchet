@@ -252,6 +252,18 @@ def test_verdict_diff_sha256_binding_and_fail_closed():
             "verdict": "CLEAN",
             "reviewer": "claude",
             "diff_sha256": compute_diff_sha256(diff),
+            "ruleset_sha256": None,
+        },
+        diff,
+    )
+    assert ok is False
+    assert "missing or malformed ruleset_sha256" in msg
+
+    ok, msg = verify_verdict_binding(
+        {
+            "verdict": "CLEAN",
+            "reviewer": "claude",
+            "diff_sha256": compute_diff_sha256(diff),
             "ruleset_sha256": "bad",
         },
         diff,

@@ -323,11 +323,12 @@ def verify_verdict_binding(
         return False, str(exc)
     if stored_diff != actual_diff:
         return False, f"diff_sha256 mismatch (stored {stored_diff[:12]}, actual {actual_diff[:12]})"
+    has_rules = "ruleset_sha256" in record
     stored_rules = record.get("ruleset_sha256")
-    if stored_rules is not None and not _is_sha256_hex(stored_rules):
+    if has_rules and not _is_sha256_hex(stored_rules):
         return False, "missing or malformed ruleset_sha256"
     if expected_ruleset_sha256 is not None:
-        if stored_rules is None:
+        if not has_rules:
             return False, "missing or malformed ruleset_sha256"
         if stored_rules != expected_ruleset_sha256:
             return False, "ruleset_sha256 mismatch"
