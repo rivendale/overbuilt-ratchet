@@ -124,3 +124,125 @@ class Registry:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(self.dumps(), encoding="utf-8")
+
+
+PRUNE_DISMISSAL_THRESHOLD = 3
+PRUNE_STALE_DAYS = 90
+
+
+def render_review_summary(
+    registry: Registry,
+    proposals: list[dict],
+    shadow_results: list[dict] | None = None,
+    *,
+    rule_metrics: dict[str, dict] | None = None,
+) -> tuple[str, dict]:
+    """Build a compact Markdown + JSON review summary for human approval (never mutates)."""
+    shadow_by_id = {
+        str(r["proposal_id"]): r
+        for r in (shadow_results or [])
+        if isinstance(r, dict) and isinstance(r.get("proposal_id"), str)
+    }
+    promotable: list[dict] = []
+    held: list[dict] = []
+    for prop in proposals:
+        if not isinstance(prop, dict) or not isinstance(prop.get("id"), str):
+            continue
+        pid = prop["id"]
+        sr = shadow_by_id.get(pid)
+        if sr is not None and sr.get("passes_gate") is True:
+            promotable.append(
+                {
+                    "id": pid,
+                    "kind": prop.get("kind"),
+                    "source_repo": prop.get("source_repo"),
+                    "shadow": sr,
+                }
+            )
+        else:
+            if sr is None:
+                reason = "missing shadow-test"
+            else:
+                tp = sr.get("true_positives", 0)
+                fp = sr.get("false_positives", 0)
+                reg = sr.get("regressions", 0)
+                reason = f"tp={tp} fp={fp} reg={reg}"
+            held.append(
+                {
+                    "id": pid,
+                    "kind": prop.get("kind"),
+                    "source_repo": prop.get("source_repo"),
+                    "reason": reason,
+                }
+            )
+
+    prune_candidates: list[dict] = []
+    metrics = rule_metrics or {}
+    for card in registry.active():
+        m = metrics.get(f"{card.scope}:{card.id}") or metrics.get(card.id) or {}
+        if not isinstance(m, dict):
+            continue
+        dismissals = m.get("dismissals", 0)
+        stale_days = m.get("last_hit_days", 0)
+        reasons: list[str] = []
+        if (
+            isinstance(dismissals, int)
+            and not isinstance(dismissals, bool)
+            and dismissals >= PRUNE_DISMISSAL_THRESHOLD
+        ):
+            reasons.append(f"{dismissals} dismissals")
+        if (
+            isinstance(stale_days, int)
+            and not isinstance(stale_days, bool)
+            and stale_days >= PRUNE_STALE_DAYS
+        ):
+            reasons.append(f"no hits in {stale_days}d")
+        if reasons:
+            prune_candidates.append(
+                {"scope": card.scope, "id": card.id, "reasons": reasons}
+            )
+
+    summary_json = {
+        "ruleset_sha256": registry.ruleset_hash(),
+        "active_rules": len(registry.active()),
+        "promotable": promotable,
+        "held": held,
+        "prune_candidates": prune_candidates,
+    }
+
+    lines = [
+        "# overbuilt-ratchet Review Summary",
+        "",
+        f"- **Active rules:** {summary_json['active_rules']}",
+        f"- **Ruleset SHA-256:** `{summary_json['ruleset_sha256']}`",
+        "",
+        f"## Promotable ({len(promotable)})",
+    ]
+    if promotable:
+        for item in promotable:
+            lines.append(
+                f"- `{item['id']}` ({item['kind']} from `{item['source_repo']}`) — gate PASS"
+            )
+    else:
+        lines.append("- None")
+
+    lines.extend(["", f"## Held ({len(held)})"])
+    if held:
+        for item in held:
+            lines.append(
+                f"- `{item['id']}` ({item['kind']} from `{item['source_repo']}`)"
+                f" — {item['reason']}"
+            )
+    else:
+        lines.append("- None")
+
+    lines.extend(["", f"## Pruning Candidates ({len(prune_candidates)})"])
+    if prune_candidates:
+        for item in prune_candidates:
+            lines.append(
+                f"- `{item['scope']}:{item['id']}` — {', '.join(item['reasons'])}"
+            )
+    else:
+        lines.append("- None")
+
+    return "\n".join(lines) + "\n", summary_json
