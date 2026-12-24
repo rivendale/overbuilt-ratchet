@@ -29,15 +29,19 @@ AiPolicy = Literal["allowed", "unknown", "forbidden"]
 _POLICY_NOUN = (
     r"(?:issues?|prs?|pull\s+requests?|reports?|contributions?|submissions?|content|slop|code)"
 )
-_POLICY_MOD = r"(?:ai[- ](?:generated|assisted|written)|llm[- ]?(?:generated|assisted|written)?|ai)"
+_POLICY_MOD = (
+    r"(?:ai[- ](?:generated|assisted|written)|llm(?:[- ](?:generated|assisted|written))?s?|ai)"
+)
 
 _FORBIDDEN_AI_RE = re.compile(
     rf"\b(?:"
-    rf"no\s+{_POLICY_MOD}(?:\s+{_POLICY_NOUN})?"
-    rf"|do\s+not\s+(?:use|submit|open|send|accept)\s+{_POLICY_MOD}\b"
-    rf"|don't\s+(?:use|submit|open|send|accept)\s+{_POLICY_MOD}\b"
-    rf"|{_POLICY_MOD}\s+{_POLICY_NOUN}\s+(?:are|is)\s+"
-    rf"(?:not\s+allowed|not\s+accepted|disallowed|forbidden|banned|prohibited|rejected)"
+    rf"no\s+(?:ai|llms?)\s+(?:allowed|accepted|permitted|welcome)"
+    rf"|no\s+{_POLICY_MOD}(?:\s+{_POLICY_NOUN})?"
+    rf"|do\s+not\s+(?:use|submit|open|send|accept|allow)\s+{_POLICY_MOD}\b"
+    rf"|don't\s+(?:use|submit|open|send|accept|allow)\s+{_POLICY_MOD}\b"
+    rf"|{_POLICY_MOD}\s+{_POLICY_NOUN}\s+(?:are|is|will\s+be)\s+"
+    rf"(?:not\s+allowed|not\s+accepted|not\s+welcome|not\s+permitted"
+    rf"|disallowed|forbidden|banned|prohibited|rejected)"
     rf"|{_POLICY_MOD}\s+(?:contributions?|issues?|prs?|reports?|content)\s+"
     rf"(?:disallowed|banned|rejected|prohibited)"
     rf")\b",
@@ -122,9 +126,9 @@ def detect_ai_policy(texts: Sequence[str]) -> AiPolicy:
         # Ensure bare "no ai" only triggers when followed by a submission/contribution noun.
         if _FORBIDDEN_AI_RE.search(scrubbed):
             for match in _FORBIDDEN_AI_RE.finditer(scrubbed):
-                span = match.group(0).lower()
-                if span == "no ai" or span == "no llm":
-                    # Ignore standalone "no AI" unless paired with an AI-policy noun/context.
+                span = re.sub(r"\s+", " ", match.group(0).lower()).strip()
+                if span in ("no ai", "no llm", "no llms"):
+                    # Ignore standalone "no AI"/"no LLM" unless paired with a submission noun.
                     after = scrubbed[match.end() : match.end() + 24].lstrip()
                     if not re.match(rf"{_POLICY_NOUN}\b", after, re.IGNORECASE):
                         continue
@@ -336,14 +340,20 @@ def scout(
     seen: set[str] = {r.strip().lower() for r in (exclude or []) if r.strip()}
     discovered: list[str] = []
 
+    attempted_queries = 0
+    failed_queries = 0
+    last_error: Exception | None = None
     for q in queries:
         q_clean = q.strip()
         if not q_clean:
             continue
+        attempted_queries += 1
         encoded_q = quote(q_clean, safe="")
         try:
             data = api(f"search/code?q={encoded_q}&per_page={max(1, min(100, max_per_query))}")
         except Exception as exc:
+            failed_queries += 1
+            last_error = exc
             print(f"scout: search query failed ({exc}); continuing", file=sys.stderr)
             continue
         items = data.get("items", []) if isinstance(data, dict) else []
@@ -361,6 +371,9 @@ def scout(
                 continue
             seen.add(key)
             discovered.append(full_name)
+
+    if attempted_queries > 0 and failed_queries == attempted_queries:
+        raise RuntimeError(f"all {attempted_queries} search query(ies) failed: {last_error}")
 
     results: list[CandidateRepo] = []
     for full_name in discovered:

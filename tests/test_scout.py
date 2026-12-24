@@ -64,6 +64,12 @@ def test_detect_ai_policy_handles_nuances() -> None:
         "No AI-generated content.",
         "Do **not** submit AI-generated PRs.",
         "Please don\u2019t submit AI-generated issues.",
+        "No AI allowed.",
+        "AI-assisted PRs are not welcome.",
+        "AI-generated content is not permitted.",
+        "We do not allow AI-generated issues.",
+        "AI-generated PRs will be rejected.",
+        "Do not use LLMs.",
     ):
         assert scout.detect_ai_policy([phrase]) == "forbidden", f"missed ban: {phrase}"
 
@@ -71,6 +77,8 @@ def test_detect_ai_policy_handles_nuances() -> None:
     for benign in (
         "No AI experience required to contribute.",
         "No AI API key needed to run tests.",
+        "No LLM required to run tests.",
+        "No\nAI subscription needed.",
         "Standard open-source README.",
     ):
         assert scout.detect_ai_policy([benign]) == "unknown", f"false positive: {benign}"
@@ -161,15 +169,22 @@ def test_scout_filters_ranks_and_fails_closed() -> None:
         "repos/org/policy-500/contents/CONTRIBUTING.md": RuntimeError("500 upstream"),
         "repos/org/int-sha/branches/main": {"commit": {"sha": int("1" * 40)}},
     }
+    requested: list[str] = []
+
+    def _tracking_api(endpoint: str) -> Any:
+        requested.append(endpoint)
+        return _fake_api(routes)(endpoint)
+
     found = scout.scout(
         [".mcp.json"],
         min_stars=15,
         active_days=7,
         exclude=["org/excluded-repo"],
-        gh_api=_fake_api(routes),
+        gh_api=_tracking_api,
         now=now,
     )
     assert [c.repo for c in found] == ["org/active-friendly", "org/quiet-ok"]
+    assert not any("../bad" in ep or "org/.." in ep for ep in requested)
     assert found[0].ai_policy == "allowed"
     assert found[0].issues_closed_30d == 2
     assert found[0].median_close_hours == 24.0
@@ -207,6 +222,31 @@ def test_issue_stats_paginates_past_prs_and_fails_on_error() -> None:
     assert len(found) == 1
     assert found[0].issues_closed_30d == 1
     assert found[0].median_close_hours == 12.0
+
+    # Issue endpoint failure on page 1 or page 2 excludes the repo (never scores 0)
+    routes_p1_err = {
+        **routes,
+        "repos/org/pr-heavy/issues?state=closed&per_page=100&sort=updated&direction=desc": (
+            RuntimeError("502 bad gateway")
+        ),
+    }
+    assert scout.scout(["ok"], gh_api=_fake_api(routes_p1_err), now=now) == []
+
+    routes_p2_err = {
+        **routes,
+        "repos/org/pr-heavy/issues?state=closed&per_page=100&sort=updated&direction=desc&page=2": (
+            RuntimeError("502 bad gateway")
+        ),
+    }
+    assert scout.scout(["ok"], gh_api=_fake_api(routes_p2_err), now=now) == []
+
+    # When EVERY search query fails, scout raises RuntimeError instead of returning []
+    try:
+        scout.scout(["fail"], gh_api=_fake_api(routes), now=now)
+    except RuntimeError as exc:
+        assert "all 1 search" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError when all queries fail")
 
 
 def test_decode_content_rejects_malformed_base64_and_utf8() -> None:
@@ -260,8 +300,10 @@ def test_cli_scout_respects_dry_run_and_handles_errors(tmp_path: Path, monkeypat
     assert cli.main(["--no-dry-run", "scout", "--query", ".mcp.json", "--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8")) == []
 
-    def _boom(*args, **kwargs):
-        raise RuntimeError("gh CLI missing")
+    monkeypatch.undo()
 
-    monkeypatch.setattr(scout, "scout", _boom)
+    def _missing_gh(endpoint: str) -> Any:
+        raise RuntimeError("gh CLI not found in PATH")
+
+    monkeypatch.setattr(scout, "default_gh_api", _missing_gh)
     assert cli.main(["scout", "--query", ".mcp.json"]) == 1
