@@ -28,45 +28,92 @@ def _fake_api(routes: dict[str, Any]):
     return _call
 
 
+def _valid_repo_routes(
+    repo: str,
+    sha: str,
+    *,
+    stars: int = 80,
+    pushed_at: str = "2026-12-22T10:00:00Z",
+    archived: bool = False,
+    fork: bool = False,
+) -> dict[str, Any]:
+    return {
+        f"repos/{repo}": {
+            "stargazers_count": stars,
+            "pushed_at": pushed_at,
+            "default_branch": "main",
+            "archived": archived,
+            "fork": fork,
+            "license": {"spdx_id": "MIT"},
+        },
+        f"repos/{repo}/branches/main": {"commit": {"sha": sha}},
+        f"repos/{repo}/issues?state=closed&per_page=100&sort=updated&direction=desc": [],
+    }
+
+
 def test_detect_ai_policy_handles_nuances() -> None:
     assert scout.detect_ai_policy(["Welcome! AI-assisted PRs are welcome."]) == "allowed"
     mixed = ["AI-assisted PRs are welcome", "No AI issues allowed."]
     assert scout.detect_ai_policy(mixed) == "forbidden"
-    assert scout.detect_ai_policy(["Do not use AI to open issues."]) == "forbidden"
-    assert scout.detect_ai_policy(["We do not accept AI-generated issues."]) == "forbidden"
-    assert scout.detect_ai_policy(["AI-generated reports are not allowed."]) == "forbidden"
+    for phrase in (
+        "Do not use AI to open issues.",
+        "We do not accept AI-generated issues.",
+        "AI-generated reports are not allowed.",
+        "AI contributions are not allowed.",
+        "AI-generated PRs are disallowed.",
+        "No AI-generated content.",
+        "Do **not** submit AI-generated PRs.",
+        "Please don\u2019t submit AI-generated issues.",
+    ):
+        assert scout.detect_ai_policy([phrase]) == "forbidden", f"missed ban: {phrase}"
+
     # False-positive regressions: must NOT be marked forbidden
-    assert scout.detect_ai_policy(["No AI experience required to contribute."]) == "unknown"
-    assert scout.detect_ai_policy(["No AI API key needed to run tests."]) == "unknown"
-    assert scout.detect_ai_policy(["Standard open-source README."]) == "unknown"
+    for benign in (
+        "No AI experience required to contribute.",
+        "No AI API key needed to run tests.",
+        "Standard open-source README.",
+    ):
+        assert scout.detect_ai_policy([benign]) == "unknown", f"false positive: {benign}"
 
 
 def test_scout_filters_ranks_and_fails_closed() -> None:
     now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
-    sha_a = "a" * 40
-    sha_b = "b" * 40
-    sha_c = "c" * 40
+    sha_a, sha_b, sha_c = "a" * 40, "b" * 40, "c" * 40
     routes: dict[str, Any] = {
         "search/code?q=.mcp.json&per_page=20": {
             "items": [
                 {"repository": {"full_name": "org/active-friendly"}},
+                {"repository": {"full_name": "org/active-friendly"}},  # duplicate hit
                 {"repository": {"full_name": "org/anti-ai-tpl"}},
+                {"repository": {"full_name": "org/anti-ai-github-contrib"}},
+                {"repository": {"full_name": "org/anti-ai-hash-tpl"}},
                 {"repository": {"full_name": "org/policy-500"}},
                 {"repository": {"full_name": "org/int-sha"}},
                 {"repository": {"full_name": "org/stale-repo"}},
                 {"repository": {"full_name": "org/excluded-repo"}},
+                {"repository": {"full_name": "org/archived-repo"}},
+                {"repository": {"full_name": "org/fork-repo"}},
+                {"repository": {"full_name": "org/low-stars"}},
                 {"repository": {"full_name": "../bad"}},
                 {"repository": {"full_name": "org/.."}},
                 {"repository": {"full_name": "org/quiet-ok"}},
             ]
         },
-        "repos/org/active-friendly": {
-            "stargazers_count": 120,
-            "pushed_at": "2026-12-20T10:00:00",  # naive UTC timestamp must not crash
-            "default_branch": "main",
-            "license": {"spdx_id": "MIT"},
-        },
-        "repos/org/active-friendly/branches/main": {"commit": {"sha": sha_a}},
+        # Fully valid routes for every rejected repo so only the filter under test removes it
+        **_valid_repo_routes("org/stale-repo", sha_b, pushed_at="2026-09-01T10:00:00Z"),
+        **_valid_repo_routes("org/excluded-repo", sha_b),
+        **_valid_repo_routes("org/archived-repo", sha_b, archived=True),
+        **_valid_repo_routes("org/fork-repo", sha_b, fork=True),
+        **_valid_repo_routes("org/low-stars", sha_b, stars=5),
+        **_valid_repo_routes(
+            "org/active-friendly", sha_a, stars=120, pushed_at="2026-12-20T10:00:00"
+        ),
+        **_valid_repo_routes("org/anti-ai-tpl", sha_b, stars=500),
+        **_valid_repo_routes("org/anti-ai-github-contrib", sha_b, stars=400),
+        **_valid_repo_routes("org/anti-ai-hash-tpl", sha_b, stars=350),
+        **_valid_repo_routes("org/policy-500", sha_b, stars=300),
+        **_valid_repo_routes("org/int-sha", sha_b, stars=100),
+        **_valid_repo_routes("org/quiet-ok", sha_c, stars=20, pushed_at="2026-12-21T10:00:00Z"),
         "repos/org/active-friendly/contents/CONTRIBUTING.md": _b64(
             "AI-assisted contributions are welcome."
         ),
@@ -75,62 +122,44 @@ def test_scout_filters_ranks_and_fails_closed() -> None:
                 "state_reason": "completed",
                 "created_at": "2026-12-18T10:00:00Z",
                 "closed_at": "2026-12-19T10:00:00Z",
+                "updated_at": "2026-12-19T10:00:00Z",
                 "author_association": "NONE",
                 "comments": 2,
             },
             {
-                "state_reason": None,  # missing reason must NOT count as completed
+                "state_reason": None,
                 "created_at": "2026-12-18T10:00:00Z",
                 "closed_at": "2026-12-19T10:00:00Z",
+                "updated_at": "2026-12-19T10:00:00Z",
                 "author_association": "NONE",
                 "comments": 1,
             },
             {
                 "state_reason": "completed",
                 "created_at": "2026-12-10T10:00:00Z",
-                "closed_at": "2026-12-11T10:00:00Z",  # >7d old, still inside 30d window
+                "closed_at": "2026-12-11T10:00:00Z",
+                "updated_at": "2026-12-11T10:00:00Z",
                 "author_association": "CONTRIBUTOR",
                 "comments": 1,
             },
         ],
-        "repos/org/anti-ai-tpl": {
-            "stargazers_count": 500,
-            "pushed_at": "2026-12-22T10:00:00Z",
-            "default_branch": "main",
-        },
-        "repos/org/anti-ai-tpl/branches/main": {"commit": {"sha": sha_b}},
         "repos/org/anti-ai-tpl/contents/.github/ISSUE_TEMPLATE": [
             {"type": "file", "path": ".github/ISSUE_TEMPLATE/bug.yml"}
         ],
         "repos/org/anti-ai-tpl/contents/.github/ISSUE_TEMPLATE/bug.yml": _b64(
             "We do not accept AI-generated issues."
         ),
-        "repos/org/policy-500": {
-            "stargazers_count": 300,
-            "pushed_at": "2026-12-22T10:00:00Z",
-            "default_branch": "main",
-        },
-        "repos/org/policy-500/branches/main": {"commit": {"sha": sha_b}},
+        "repos/org/anti-ai-github-contrib/contents/.github/CONTRIBUTING.md": _b64(
+            "AI contributions are not allowed."
+        ),
+        "repos/org/anti-ai-hash-tpl/contents/.github/ISSUE_TEMPLATE": [
+            {"type": "file", "path": ".github/ISSUE_TEMPLATE/c#-bug.md"}
+        ],
+        "repos/org/anti-ai-hash-tpl/contents/.github/ISSUE_TEMPLATE/c%23-bug.md": _b64(
+            "No AI-generated content."
+        ),
         "repos/org/policy-500/contents/CONTRIBUTING.md": RuntimeError("500 upstream"),
-        "repos/org/int-sha": {
-            "stargazers_count": 100,
-            "pushed_at": "2026-12-22T10:00:00Z",
-            "default_branch": "main",
-        },
         "repos/org/int-sha/branches/main": {"commit": {"sha": int("1" * 40)}},
-        "repos/org/stale-repo": {
-            "stargazers_count": 90,
-            "pushed_at": "2026-09-01T10:00:00Z",
-            "default_branch": "main",
-        },
-        "repos/org/quiet-ok": {
-            "stargazers_count": 20,
-            "pushed_at": "2026-12-21T10:00:00Z",
-            "default_branch": "main",
-            "license": {"spdx_id": "Apache-2.0"},
-        },
-        "repos/org/quiet-ok/branches/main": {"commit": {"sha": sha_c}},
-        "repos/org/quiet-ok/issues?state=closed&per_page=100&sort=updated&direction=desc": [],
     }
     found = scout.scout(
         [".mcp.json"],
@@ -142,10 +171,42 @@ def test_scout_filters_ranks_and_fails_closed() -> None:
     )
     assert [c.repo for c in found] == ["org/active-friendly", "org/quiet-ok"]
     assert found[0].ai_policy == "allowed"
-    assert found[0].issues_closed_30d == 2  # uses 30d window, excludes state_reason=None
+    assert found[0].issues_closed_30d == 2
     assert found[0].median_close_hours == 24.0
     assert found[0].score > found[1].score
     assert found[0].head_sha == sha_a
+
+
+def test_issue_stats_paginates_past_prs_and_fails_on_error() -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    sha = "e" * 40
+    pr_page = [
+        {"pull_request": {"url": "x"}, "updated_at": "2026-12-23T00:00:00Z"}
+        for _ in range(100)
+    ]
+    issue_page = [
+        {
+            "state_reason": "completed",
+            "created_at": "2026-12-20T00:00:00Z",
+            "closed_at": "2026-12-20T12:00:00Z",
+            "updated_at": "2026-12-20T12:00:00Z",
+            "author_association": "NONE",
+            "comments": 1,
+        }
+    ]
+    routes = {
+        "search/code?q=ok&per_page=20": {"items": [{"repository": {"full_name": "org/pr-heavy"}}]},
+        "search/code?q=fail&per_page=20": RuntimeError("rate limited"),
+        **_valid_repo_routes("org/pr-heavy", sha),
+        "repos/org/pr-heavy/issues?state=closed&per_page=100&sort=updated&direction=desc": pr_page,
+        "repos/org/pr-heavy/issues?state=closed&per_page=100&sort=updated&direction=desc&page=2": (
+            issue_page
+        ),
+    }
+    found = scout.scout(["fail", "ok"], gh_api=_fake_api(routes), now=now)
+    assert len(found) == 1
+    assert found[0].issues_closed_30d == 1
+    assert found[0].median_close_hours == 12.0
 
 
 def test_decode_content_rejects_malformed_base64_and_utf8() -> None:
@@ -173,26 +234,6 @@ def test_fail_closed_404_substring_and_timeout_redaction(monkeypatch) -> None:
     else:
         raise AssertionError("expected RuntimeError on timeout")
 
-    called: list[str] = []
-
-    def _api(endpoint: str) -> Any:
-        called.append(endpoint)
-        if endpoint.startswith("search/code"):
-            return {"items": [{"repository": {"full_name": "org/project404"}},
-                              {"repository": {"full_name": "../bad"}}]}
-        if endpoint == "repos/org/project404":
-            return {"stargazers_count": 50, "pushed_at": "2026-12-22T10:00:00Z",
-                    "default_branch": "main"}
-        if endpoint == "repos/org/project404/branches/main":
-            return {"commit": {"sha": "d" * 40}}
-        if endpoint.endswith("CONTRIBUTING.md"):
-            raise RuntimeError("HTTP 500 on org/project404")
-        raise FileNotFoundError(endpoint)
-
-    found = scout.scout([".mcp.json"], gh_api=_api, now=datetime(2026, 12, 24, tzinfo=UTC))
-    assert found == []
-    assert not any("../bad" in ep for ep in called)
-
     # Malformed template listing or malformed entry fails closed (returns None)
     for bad_listing in ({"unexpected": True}, [None], [{"type": "file"}]):
         def _bad_tpl(endpoint: str, _val=bad_listing) -> Any:
@@ -202,11 +243,25 @@ def test_fail_closed_404_substring_and_timeout_redaction(monkeypatch) -> None:
 
         assert scout._fetch_policy_texts(_bad_tpl, "org/ok") is None
 
+    # A listed template that returns 404 must fail closed (not silently ignored)
+    def _missing_listed(endpoint: str) -> Any:
+        if endpoint.endswith("ISSUE_TEMPLATE"):
+            return [{"type": "file", "path": ".github/ISSUE_TEMPLATE/bug.md"}]
+        raise FileNotFoundError(endpoint)
 
-def test_cli_scout_respects_dry_run(tmp_path: Path, monkeypatch) -> None:
+    assert scout._fetch_policy_texts(_missing_listed, "org/ok") is None
+
+
+def test_cli_scout_respects_dry_run_and_handles_errors(tmp_path: Path, monkeypatch) -> None:
     out = tmp_path / "candidates.json"
     monkeypatch.setattr(scout, "scout", lambda *args, **kwargs: [])
     assert cli.main(["scout", "--query", ".mcp.json", "--out", str(out)]) == 0
     assert not out.exists()
     assert cli.main(["--no-dry-run", "scout", "--query", ".mcp.json", "--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8")) == []
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("gh CLI missing")
+
+    monkeypatch.setattr(scout, "scout", _boom)
+    assert cli.main(["scout", "--query", ".mcp.json"]) == 1

@@ -134,12 +134,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.query:
             print("scout: at least one --query is required", file=sys.stderr)
             return 2
-        candidates = scout.scout(
-            args.query,
-            min_stars=args.min_stars,
-            active_days=args.active_days,
-            exclude=args.exclude,
-        )
+        try:
+            candidates = scout.scout(
+                args.query,
+                min_stars=args.min_stars,
+                active_days=args.active_days,
+                exclude=args.exclude,
+            )
+        except (FileNotFoundError, RuntimeError) as exc:
+            print(f"scout: {exc}", file=sys.stderr)
+            return 1
         for c in candidates:
             print(
                 f"{c.score:5.1f}\t{c.repo}\t★{c.stars}"
