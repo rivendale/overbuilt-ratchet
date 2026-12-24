@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "overbuilt-ratchet"
+version = "0.1.0"
+description = "Ratcheted OSS rule harvester and shadow-tester for overbuilt"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["overbuilt", "static-analysis", "ai-agents", "supply-chain", "ci"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.urls]
+Homepage = "https://github.com/rivendale/overbuilt-ratchet"
+Issues = "https://github.com/rivendale/overbuilt-ratchet/issues"
+Overbuilt = "https://github.com/rivendale/overbuilt"
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "ruff==0.17.7"]
+
+[project.scripts]
+overbuilt-ratchet = "overbuilt_ratchet.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

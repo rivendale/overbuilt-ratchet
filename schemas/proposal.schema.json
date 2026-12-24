@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rivendale/overbuilt-ratchet/schemas/proposal.schema.json",
+  "title": "overbuilt-ratchet proposal",
+  "description": "A proposal-only output of the extract stage. Proposals are drafts for human review; nothing is posted or merged automatically.",
+  "type": "object",
+  "required": [
+    "id",
+    "kind",
+    "source_repo",
+    "summary"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "enum": [
+        "overbuilt_fp_fix",
+        "overbuilt_new_rule",
+        "repo_issue_draft"
+      ]
+    },
+    "source_repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "source_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Pinned commit the evidence was read at."
+    },
+    "source_license": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^.+:[0-9]+$"
+      },
+      "description": "File and line references, e.g. .mcp.json:5."
+    },
+    "proposed_check": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Deterministic check, expressible without an LLM."
+    },
+    "do_not_apply_when": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_fp_risk": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        null
+      ]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "body": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "const": "draft",
+      "description": "Drafts stay drafts until a human approves posting."
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "overbuilt_fp_fix"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "evidence",
+          "proposed_check"
+        ],
+        "properties": {
+          "evidence": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "overbuilt_new_rule"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "proposed_check",
+          "do_not_apply_when"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "repo_issue_draft"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "title",
+          "body",
+          "evidence",
+          "status"
+        ],
+        "properties": {
+          "evidence": {
+            "minItems": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "const": "draft",
+            "description": "Drafts stay drafts until a human approves posting."
+          }
+        }
+      }
+    }
+  ]
+}

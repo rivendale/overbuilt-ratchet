@@ -1,0 +1,126 @@
+"""Controlled-learning registry: capped, human-approved, hash-pinned.
+
+Stage 4 of the pipeline. Borrowed from curie-eng/curie's controlled-learning model
+(Apache-2.0, idea only): a learned rule becomes active only after a human approves it,
+each scope holds at most 16 rules and 4096 bytes, and every run can pin the SHA-256 of
+the active ruleset. The caps force pruning before anything new is added.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable
+from pathlib import Path
+
+from overbuilt_ratchet.models import RuleCard
+
+MAX_RULES_PER_SCOPE = 16
+MAX_BYTES_PER_SCOPE = 4096
+REGISTRY_VERSION = 1
+
+
+class RatchetError(Exception):
+    """Base class for registry errors."""
+
+
+class ApprovalRequired(RatchetError):
+    """Raised when a promote or prune is attempted without explicit human approval."""
+
+
+class CapExceeded(RatchetError):
+    """Raised when a promotion would exceed the per-scope rule or byte cap."""
+
+
+def _canonical(cards: Iterable[RuleCard]) -> bytes:
+    rows = [c.to_dict() for c in sorted(cards, key=lambda c: (c.scope, c.id))]
+    payload = {"version": REGISTRY_VERSION, "rules": rows}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
+
+
+class Registry:
+    """In-memory registry of active rule cards, grouped by scope."""
+
+    def __init__(self, cards: Iterable[RuleCard] = ()) -> None:
+        self._cards: dict[tuple[str, str], RuleCard] = {}
+        for card in cards:
+            key = (card.scope, card.id)
+            if key in self._cards:
+                raise RatchetError(f"duplicate rule {card.id!r} in scope {card.scope!r}")
+            self._cards[key] = card
+        for scope in self.scopes():
+            self._check_caps(scope)
+
+    # -- queries -----------------------------------------------------------
+    def scopes(self) -> list[str]:
+        return sorted({scope for scope, _ in self._cards})
+
+    def active(self, scope: str | None = None) -> list[RuleCard]:
+        cards = [c for c in self._cards.values() if scope is None or c.scope == scope]
+        return sorted(cards, key=lambda c: (c.scope, c.id))
+
+    def scope_bytes(self, scope: str) -> int:
+        """UTF-8 size of the canonical JSON of the active rules in one scope."""
+        return len(_canonical(self.active(scope)))
+
+    def ruleset_hash(self, scope: str | None = None) -> str:
+        """Deterministic SHA-256 of the active ruleset (all scopes, or one scope)."""
+        return hashlib.sha256(_canonical(self.active(scope))).hexdigest()
+
+    # -- mutations (human-approved only) -----------------------------------
+    def promote(self, card: RuleCard, *, approved: bool) -> None:
+        if not approved:
+            raise ApprovalRequired(f"promoting {card.id!r} needs explicit human approval")
+        key = (card.scope, card.id)
+        if key in self._cards:
+            msg = f"rule {card.id!r} already active in scope {card.scope!r}; prune first"
+            raise RatchetError(msg)
+        self._cards[key] = card
+        try:
+            self._check_caps(card.scope)
+        except CapExceeded:
+            del self._cards[key]
+            raise
+
+    def prune(self, scope: str, rule_id: str, *, approved: bool) -> RuleCard:
+        if not approved:
+            raise ApprovalRequired(f"pruning {rule_id!r} needs explicit human approval")
+        try:
+            return self._cards.pop((scope, rule_id))
+        except KeyError:
+            raise RatchetError(f"no active rule {rule_id!r} in scope {scope!r}") from None
+
+    def _check_caps(self, scope: str) -> None:
+        count = len(self.active(scope))
+        if count > MAX_RULES_PER_SCOPE:
+            raise CapExceeded(
+                f"scope {scope!r} would hold {count} rules (cap {MAX_RULES_PER_SCOPE}); prune first"
+            )
+        size = self.scope_bytes(scope)
+        if size > MAX_BYTES_PER_SCOPE:
+            raise CapExceeded(
+                f"scope {scope!r} would use {size} bytes (cap {MAX_BYTES_PER_SCOPE}); prune first"
+            )
+
+    # -- persistence -------------------------------------------------------
+    @classmethod
+    def load(cls, path: str | Path) -> Registry:
+        p = Path(path)
+        if not p.exists():
+            return cls()
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if data.get("version") != REGISTRY_VERSION:
+            raise RatchetError(f"unsupported registry version {data.get('version')!r}")
+        return cls(RuleCard(**row) for row in data.get("rules", []))
+
+    def dumps(self) -> str:
+        rows = [c.to_dict() for c in self.active()]
+        data = {"version": REGISTRY_VERSION, "rules": rows}
+        return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+    def save(self, path: str | Path) -> None:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(self.dumps(), encoding="utf-8")

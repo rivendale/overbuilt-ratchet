@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "note": "Pinned corpus for shadow-testing. Update pins deliberately and record why. karajan-code is AGPL-3.0: scan it for signals only, never copy its code.",
+  "repos": [
+    {
+      "repo": "rivendale/overbuilt",
+      "ref": "main",
+      "sha": "0bacb6a95f5ec11cb81cc0e3bcf425f3b6551ffc",
+      "license": "MIT",
+      "role": "baseline",
+      "split": "train"
+    },
+    {
+      "repo": "costajohnt/oss-autopilot",
+      "ref": "main",
+      "sha": "8161dbc04ed6a8d3cc83df58ac66bc9dd5e60aaa",
+      "license": "MIT",
+      "role": "reference",
+      "split": "train"
+    },
+    {
+      "repo": "curie-eng/curie",
+      "ref": "main",
+      "sha": "8bd1ec32124f41b01e2360d56795c572f9143f9e",
+      "license": "Apache-2.0",
+      "role": "reference",
+      "split": "train"
+    },
+    {
+      "repo": "gtapps/hermitd",
+      "ref": "main",
+      "sha": "e4d2730075c7b5cddaa56a267ee9cfda7776213c",
+      "license": "MIT",
+      "role": "reference",
+      "split": "heldout"
+    },
+    {
+      "repo": "ocx-sh/ocx",
+      "ref": "main",
+      "sha": "15c8ad57d66d2e0e44f621cef853b716155f4526",
+      "license": "Apache-2.0",
+      "role": "reference",
+      "split": "heldout"
+    },
+    {
+      "repo": "manufosela/karajan-code",
+      "ref": "main",
+      "sha": "6789838aa390c115b9f357e88727a700f9c0df0d",
+      "license": "AGPL-3.0",
+      "role": "reference-ideas-only",
+      "split": "heldout"
+    }
+  ]
+}

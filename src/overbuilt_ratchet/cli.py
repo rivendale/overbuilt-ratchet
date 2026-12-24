@@ -1,0 +1,131 @@
+"""Command-line interface for overbuilt-ratchet.
+
+Dry-run is the default for every subcommand: nothing is written outside the working
+directory's `.ratchet/` folder, and nothing is ever posted to GitHub by this tool.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+
+from overbuilt_ratchet import __version__, extract, ratchet, runner, scout, shadow
+
+DEFAULT_REGISTRY = ".ratchet/registry.json"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="overbuilt-ratchet",
+        description=(
+            "Ratcheted OSS rule harvester and shadow-tester for overbuilt (dry-run by default)."
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--dry-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="preview only (default); --no-dry-run allows local writes",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="command")
+
+    p_scout = sub.add_parser("scout", help="stage 1: rank responsive public OSS repos")
+    p_scout.add_argument("--query", action="append", default=[], help="search query (repeatable)")
+    p_scout.add_argument("--min-stars", type=int, default=15)
+    p_scout.add_argument("--active-days", type=int, default=30)
+
+    p_scan = sub.add_parser("scan", help="stage 2a: run overbuilt read-only on candidates")
+    p_scan.add_argument("candidates", nargs="?", default="candidates.json")
+    p_scan.add_argument("--top", type=int, default=10)
+
+    p_extract = sub.add_parser("extract", help="stage 2b: build structured proposals")
+    p_extract.add_argument("scan_results", nargs="?", default=".ratchet/scan.json")
+
+    p_shadow = sub.add_parser("shadow-test", help="stage 3: test proposals on the pinned corpus")
+    p_shadow.add_argument("--corpus", default="evals/corpus.json")
+    p_shadow.add_argument("--proposals", default="proposals.json")
+
+    p_ratchet = sub.add_parser("ratchet", help="stage 4: capped, human-approved rule registry")
+    p_ratchet.add_argument("--registry", default=DEFAULT_REGISTRY)
+    rsub = p_ratchet.add_subparsers(dest="ratchet_command", metavar="action")
+    rsub.add_parser("status", help="show scopes, counts, bytes, and the ruleset SHA-256")
+    rsub.add_parser("list", help="list active rules")
+
+    p_promote = rsub.add_parser("promote", help="activate a rule (needs --approved)")
+    p_promote.add_argument("--scope", required=True)
+    p_promote.add_argument("--id", required=True)
+    p_promote.add_argument("--text", required=True)
+    p_promote.add_argument("--adr", required=True, help="one line: why this rule is promoted")
+    p_promote.add_argument("--by", required=True, help="who approved it")
+    p_promote.add_argument("--approved", action="store_true", help="confirm human approval")
+
+    p_prune = rsub.add_parser("prune", help="remove a rule (needs --approved)")
+    p_prune.add_argument("--scope", required=True)
+    p_prune.add_argument("--id", required=True)
+    p_prune.add_argument("--approved", action="store_true", help="confirm explicit human approval")
+    return parser
+
+
+def _not_implemented(stage: str) -> int:
+    print(f"{stage}: not implemented yet (see GEMINI_HANDOFF.md)", file=sys.stderr)
+    return 2
+
+
+def _run_ratchet(args: argparse.Namespace) -> int:
+    reg = ratchet.Registry.load(args.registry)
+    action = args.ratchet_command or "status"
+    if action == "status":
+        print(f"registry: {args.registry}")
+        print(f"ruleset-sha256: {reg.ruleset_hash()}")
+        for scope in reg.scopes():
+            n = len(reg.active(scope))
+            print(
+                f"  {scope}: {n}/{ratchet.MAX_RULES_PER_SCOPE} rules, "
+                f"{reg.scope_bytes(scope)}/{ratchet.MAX_BYTES_PER_SCOPE} bytes"
+            )
+        if not reg.scopes():
+            print("  (no active rules)")
+        return 0
+    if action == "list":
+        for card in reg.active():
+            print(f"{card.scope}\t{card.id}\t{card.text}")
+        return 0
+
+    try:
+        if action == "promote":
+            card = ratchet.RuleCard(
+                id=args.id, scope=args.scope, text=args.text, adr=args.adr, approved_by=args.by
+            )
+            reg.promote(card, approved=args.approved)
+        else:
+            reg.prune(args.scope, args.id, approved=args.approved)
+    except ratchet.RatchetError as exc:
+        print(f"ratchet {action}: {exc}", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        print(f"ratchet {action}: ok (dry-run, registry not saved; pass --no-dry-run to save)")
+    else:
+        reg.save(args.registry)
+        print(f"ratchet {action}: saved {args.registry}")
+    print(f"ruleset-sha256: {reg.ruleset_hash()}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 0
+    if args.command == "ratchet":
+        return _run_ratchet(args)
+    # Import-time references keep the stage modules wired for Gemini's implementation.
+    _ = (scout, runner, extract, shadow)
+    return _not_implemented(args.command)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

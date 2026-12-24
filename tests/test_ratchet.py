@@ -1,0 +1,180 @@
+import hashlib
+import json
+
+import pytest
+
+from overbuilt_ratchet import __version__
+from overbuilt_ratchet.cli import main
+from overbuilt_ratchet.models import RuleCard
+from overbuilt_ratchet.ratchet import (
+    MAX_BYTES_PER_SCOPE,
+    MAX_RULES_PER_SCOPE,
+    ApprovalRequired,
+    CapExceeded,
+    RatchetError,
+    Registry,
+)
+
+
+def card(i: int, scope: str = "overbuilt", text: str | None = None) -> RuleCard:
+    return RuleCard(
+        id=f"r{i:02d}",
+        scope=scope,
+        text=text or f"rule {i}",
+        adr="shadow-test passed",
+        approved_by="owner",
+    )
+
+
+def test_promote_requires_human_approval():
+    reg = Registry()
+    with pytest.raises(ApprovalRequired):
+        reg.promote(card(1), approved=False)
+    assert reg.active() == []
+    reg.promote(card(1), approved=True)
+    assert [c.id for c in reg.active()] == ["r01"]
+
+
+def test_prune_requires_human_approval():
+    reg = Registry([card(1)])
+    with pytest.raises(ApprovalRequired):
+        reg.prune("overbuilt", "r01", approved=False)
+    assert len(reg.active()) == 1
+    reg.prune("overbuilt", "r01", approved=True)
+    assert reg.active() == []
+
+
+def test_rule_count_cap_is_16_per_scope():
+    reg = Registry()
+    for i in range(MAX_RULES_PER_SCOPE):
+        reg.promote(card(i), approved=True)
+    assert len(reg.active("overbuilt")) == 16
+    with pytest.raises(CapExceeded):
+        reg.promote(card(99), approved=True)
+    assert len(reg.active("overbuilt")) == 16
+    # Another scope has its own budget.
+    reg.promote(card(99, scope="docs"), approved=True)
+    # Pruning frees a slot.
+    reg.prune("overbuilt", "r00", approved=True)
+    reg.promote(card(99), approved=True)
+    assert len(reg.active("overbuilt")) == 16
+
+
+def test_byte_cap_is_4kb_per_scope():
+    reg = Registry()
+    reg.promote(card(1, text="x" * 3000), approved=True)
+    before = reg.scope_bytes("overbuilt")
+    assert before <= MAX_BYTES_PER_SCOPE
+    with pytest.raises(CapExceeded):
+        reg.promote(card(2, text="y" * 2000), approved=True)
+    assert [c.id for c in reg.active("overbuilt")] == ["r01"]
+    assert reg.scope_bytes("overbuilt") == before
+
+
+def test_ruleset_hash_is_deterministic_and_order_independent():
+    a = Registry()
+    b = Registry()
+    for i in (3, 1, 2):
+        a.promote(card(i), approved=True)
+    for i in (1, 2, 3):
+        b.promote(card(i), approved=True)
+    assert a.ruleset_hash() == b.ruleset_hash()
+    assert len(a.ruleset_hash()) == 64
+    int(a.ruleset_hash(), 16)
+    b.promote(card(4), approved=True)
+    assert a.ruleset_hash() != b.ruleset_hash()
+
+
+def test_ruleset_hash_matches_canonical_sha256():
+    reg = Registry([card(2), card(1)])
+    rows = [c.to_dict() for c in sorted(reg.active(), key=lambda c: (c.scope, c.id))]
+    payload = json.dumps(
+        {"version": 1, "rules": rows}, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    assert reg.ruleset_hash() == hashlib.sha256(payload).hexdigest()
+
+
+def test_registry_roundtrip(tmp_path):
+    reg = Registry([card(1), card(2, scope="docs")])
+    path = tmp_path / "registry.json"
+    reg.save(path)
+    loaded = Registry.load(path)
+    assert loaded.ruleset_hash() == reg.ruleset_hash()
+    assert Registry.load(tmp_path / "missing.json").active() == []
+
+
+def test_duplicate_rule_rejected():
+    reg = Registry([card(1)])
+    with pytest.raises(RatchetError):
+        reg.promote(card(1), approved=True)
+
+
+def test_cli_version(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+    assert exc.value.code == 0
+    assert f"overbuilt-ratchet {__version__}" in capsys.readouterr().out
+
+
+def test_cli_help(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    for name in ("scout", "scan", "extract", "shadow-test", "ratchet", "--dry-run"):
+        assert name in out
+
+
+def test_cli_dry_run_is_default_and_does_not_save(tmp_path, capsys):
+    path = tmp_path / "registry.json"
+    args = [
+        "ratchet",
+        "--registry",
+        str(path),
+        "promote",
+        "--scope",
+        "s",
+        "--id",
+        "a",
+        "--text",
+        "t",
+        "--adr",
+        "why",
+        "--by",
+        "owner",
+    ]
+    assert main([*args, "--approved"]) == 0
+    assert not path.exists()
+    assert "dry-run" in capsys.readouterr().out
+    assert main(["--no-dry-run", *args, "--approved"]) == 0
+    assert path.exists()
+
+
+def test_cli_promote_without_approval_fails(tmp_path):
+    path = tmp_path / "registry.json"
+    rc = main(
+        [
+            "--no-dry-run",
+            "ratchet",
+            "--registry",
+            str(path),
+            "promote",
+            "--scope",
+            "s",
+            "--id",
+            "a",
+            "--text",
+            "t",
+            "--adr",
+            "why",
+            "--by",
+            "owner",
+        ]
+    )
+    assert rc == 1
+    assert not path.exists()
+
+
+def test_cli_unimplemented_stage_exits_2(capsys):
+    assert main(["scout", "--query", ".mcp.json"]) == 2
+    assert "not implemented" in capsys.readouterr().err
