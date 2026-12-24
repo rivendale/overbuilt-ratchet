@@ -60,6 +60,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_extract = sub.add_parser("extract", help="stage 2b: build structured proposals")
     p_extract.add_argument("scan_results", nargs="?", default=".ratchet/scan.json")
+    p_extract.add_argument(
+        "--out",
+        default="proposals.json",
+        help="output JSON path (written with --no-dry-run)",
+    )
 
     p_shadow = sub.add_parser("shadow-test", help="stage 3: test proposals on the pinned corpus")
     p_shadow.add_argument("--corpus", default="evals/corpus.json")
@@ -104,6 +109,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--scope", required=True)
     p_prune.add_argument("--id", required=True)
     p_prune.add_argument("--approved", action="store_true", help="confirm explicit human approval")
+
+    p_review = rsub.add_parser("review", help="render Markdown + JSON review summary")
+    p_review.add_argument("--proposals", default="proposals.json")
+    p_review.add_argument("--shadow", default=".ratchet/shadow.json")
+    p_review.add_argument("--metrics", default=None, help="optional rule metrics JSON")
+    p_review.add_argument(
+        "--out",
+        default=".ratchet/review.md",
+        help="output Markdown path (written with --no-dry-run)",
+    )
+    p_review.add_argument(
+        "--json-out",
+        default=".ratchet/review.json",
+        help="output JSON summary path (written with --no-dry-run)",
+    )
     return parser
 
 
@@ -130,6 +150,49 @@ def _run_ratchet(args: argparse.Namespace) -> int:
     if action == "list":
         for card in reg.active():
             print(f"{card.scope}\t{card.id}\t{card.text}")
+        return 0
+    if action == "review":
+        try:
+            prop_path = Path(args.proposals)
+            proposals = (
+                json.loads(prop_path.read_text(encoding="utf-8"))
+                if prop_path.exists()
+                else []
+            )
+            if not isinstance(proposals, list):
+                raise ValueError(f"{prop_path}: expected JSON array")
+            shadow_path = Path(args.shadow)
+            shadow_rows = (
+                json.loads(shadow_path.read_text(encoding="utf-8")) if shadow_path.exists() else []
+            )
+            if not isinstance(shadow_rows, list):
+                raise ValueError(f"{shadow_path}: expected JSON array")
+            metrics = (
+                json.loads(Path(args.metrics).read_text(encoding="utf-8"))
+                if args.metrics
+                else None
+            )
+            md_text, summary_json = ratchet.render_review_summary(
+                reg, proposals, shadow_rows, rule_metrics=metrics
+            )
+            if not args.dry_run:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(md_text, encoding="utf-8")
+                json_out = Path(args.json_out)
+                json_out.parent.mkdir(parents=True, exist_ok=True)
+                json_out.write_text(json.dumps(summary_json, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"ratchet review: {exc}", file=sys.stderr)
+            return 1
+        print(md_text, end="")
+        if args.dry_run:
+            print(
+                f"ratchet review: dry-run"
+                f" (pass --no-dry-run to write {args.out} and {args.json_out})"
+            )
+        else:
+            print(f"ratchet review: wrote {args.out} and {args.json_out}")
         return 0
 
     try:
@@ -267,8 +330,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"shadow-test: wrote {len(results)} result(s) to {args.out}")
         return 0
-    # Import-time references keep the stage modules wired for Gemini's implementation.
-    _ = extract
+    if args.command == "extract":
+        try:
+            scan_data = json.loads(Path(args.scan_results).read_text(encoding="utf-8"))
+            proposals = extract.extract(scan_data)
+            if not args.dry_run:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(proposals, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"extract: {exc}", file=sys.stderr)
+            return 1
+        for p in proposals:
+            refs = len(p.get("evidence", []))
+            print(f"{p['id']}\t{p['kind']}\t{p['source_repo']}\t{refs} ref(s)")
+        if args.dry_run:
+            print(
+                f"extract: {len(proposals)} proposal(s)"
+                f" (dry-run; pass --no-dry-run to write {args.out})"
+            )
+        else:
+            print(f"extract: wrote {len(proposals)} proposal(s) to {args.out}")
+        return 0
     return _not_implemented(args.command)
 
 

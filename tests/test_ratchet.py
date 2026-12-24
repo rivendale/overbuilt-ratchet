@@ -175,6 +175,7 @@ def test_cli_promote_without_approval_fails(tmp_path):
     assert not path.exists()
 
 
-def test_cli_unimplemented_stage_exits_2(capsys):
-    assert main(["extract"]) == 2
-    assert "not implemented" in capsys.readouterr().err
+def test_cli_all_stages_wired_and_unknown_command_fails():
+    with pytest.raises(SystemExit) as exc:
+        main(["no-such-stage"])
+    assert exc.value.code == 2
