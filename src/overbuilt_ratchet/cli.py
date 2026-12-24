@@ -7,8 +7,10 @@ directory's `.ratchet/` folder, and nothing is ever posted to GitHub by this too
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from overbuilt_ratchet import __version__, extract, ratchet, runner, scout, shadow
 
@@ -35,6 +37,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_scout.add_argument("--query", action="append", default=[], help="search query (repeatable)")
     p_scout.add_argument("--min-stars", type=int, default=15)
     p_scout.add_argument("--active-days", type=int, default=30)
+    p_scout.add_argument(
+        "--exclude", action="append", default=[], help="repo owner/name to skip (repeatable)"
+    )
+    p_scout.add_argument(
+        "--out", default="candidates.json", help="output JSON path (written with --no-dry-run)"
+    )
 
     p_scan = sub.add_parser("scan", help="stage 2a: run overbuilt read-only on candidates")
     p_scan.add_argument("candidates", nargs="?", default="candidates.json")
@@ -122,8 +130,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "ratchet":
         return _run_ratchet(args)
+    if args.command == "scout":
+        if not args.query:
+            print("scout: at least one --query is required", file=sys.stderr)
+            return 2
+        candidates = scout.scout(
+            args.query,
+            min_stars=args.min_stars,
+            active_days=args.active_days,
+            exclude=args.exclude,
+        )
+        for c in candidates:
+            print(
+                f"{c.score:5.1f}\t{c.repo}\t★{c.stars}"
+                f"\tclosed={c.issues_closed_30d}\tpolicy={c.ai_policy}"
+            )
+        if args.dry_run:
+            print(
+                f"scout: {len(candidates)} candidate(s)"
+                f" (dry-run; pass --no-dry-run to write {args.out})"
+            )
+        else:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps([c.to_dict() for c in candidates], indent=2) + "\n"
+            out_path.write_text(payload, encoding="utf-8")
+            print(f"scout: wrote {len(candidates)} candidate(s) to {out_path}")
+        return 0
     # Import-time references keep the stage modules wired for Gemini's implementation.
-    _ = (scout, runner, extract, shadow)
+    _ = (runner, extract, shadow)
     return _not_implemented(args.command)
 
 
