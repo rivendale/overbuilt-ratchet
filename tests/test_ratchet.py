@@ -175,7 +175,15 @@ def test_cli_promote_without_approval_fails(tmp_path):
     assert not path.exists()
 
 
-def test_cli_all_stages_wired_and_unknown_command_fails():
+@pytest.mark.parametrize("stage", ["scout", "scan", "extract", "shadow-test", "ratchet"])
+def test_cli_stage_is_wired(stage, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main([stage, "--help"])
+    assert exc.value.code == 0
+    assert stage in capsys.readouterr().out
+
+
+def test_cli_unknown_command_fails():
     with pytest.raises(SystemExit) as exc:
         main(["no-such-stage"])
     assert exc.value.code == 2
