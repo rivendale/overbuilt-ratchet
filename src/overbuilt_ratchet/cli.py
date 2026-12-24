@@ -64,6 +64,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_shadow = sub.add_parser("shadow-test", help="stage 3: test proposals on the pinned corpus")
     p_shadow.add_argument("--corpus", default="evals/corpus.json")
     p_shadow.add_argument("--proposals", default="proposals.json")
+    p_shadow.add_argument("--baseline", default=None, help="optional saved baseline JSON")
+    p_shadow.add_argument(
+        "--candidate-bin",
+        default=None,
+        help="candidate overbuilt-compatible executable to evaluate against the corpus",
+    )
+    p_shadow.add_argument(
+        "--candidate-findings",
+        default=None,
+        help="saved candidate findings JSON map keyed by repo",
+    )
+    p_shadow.add_argument(
+        "--out",
+        default=".ratchet/shadow.json",
+        help="output JSON path (written with --no-dry-run)",
+    )
+    p_shadow.add_argument(
+        "--workdir",
+        default=".ratchet/tmp",
+        help="temp directory for isolated shallow clones",
+    )
 
     p_ratchet = sub.add_parser("ratchet", help="stage 4: capped, human-approved rule registry")
     p_ratchet.add_argument("--registry", default=DEFAULT_REGISTRY)
@@ -197,8 +218,57 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"scan: wrote {len(results)} repo result(s) to {args.out}")
         return 0
+    if args.command == "shadow-test":
+        if not args.candidate_bin and not args.candidate_findings:
+            print(
+                "shadow-test: pass --candidate-bin or --candidate-findings",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            proposals = shadow.load_proposals(Path(args.proposals))
+            baseline_path = Path(args.baseline) if args.baseline else None
+            cand_path = Path(args.candidate_findings) if args.candidate_findings else None
+            cand_runner = (
+                shadow.make_bin_candidate_runner(args.candidate_bin)
+                if args.candidate_bin
+                else None
+            )
+            results = [
+                shadow.shadow_test(
+                    prop,
+                    corpus=Path(args.corpus),
+                    baseline=baseline_path,
+                    candidate_findings=cand_path,
+                    workdir=Path(args.workdir),
+                    candidate_runner=cand_runner,
+                ).to_dict()
+                for prop in proposals
+            ]
+            if not args.dry_run:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"shadow-test: {exc}", file=sys.stderr)
+            return 1
+        for r in results:
+            verdict = "PASS" if r["passes_gate"] else "FAIL"
+            print(
+                f"{verdict}\t{r['proposal_id']}"
+                f"\ttp={r['true_positives']}\tfp={r['false_positives']}"
+                f"\treg={r['regressions']}\toverhead={r['max_overhead_ms']}ms"
+            )
+        if args.dry_run:
+            print(
+                f"shadow-test: {len(results)} proposal(s)"
+                f" (dry-run; pass --no-dry-run to write {args.out})"
+            )
+        else:
+            print(f"shadow-test: wrote {len(results)} result(s) to {args.out}")
+        return 0
     # Import-time references keep the stage modules wired for Gemini's implementation.
-    _ = (extract, shadow)
+    _ = extract
     return _not_implemented(args.command)
 
 
