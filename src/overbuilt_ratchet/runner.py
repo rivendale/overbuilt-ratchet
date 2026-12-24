@@ -42,6 +42,7 @@ _SECRET_VALUE_RE = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{16,}"
     r"|github_pat_[A-Za-z0-9_]{20,}"
     r"|sk-[A-Za-z0-9_-]{16,}"
+    r"|sk_(?:live|test)_[A-Za-z0-9]{16,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|-----BEGIN [A-Z ]+PRIVATE KEY-----"
@@ -146,7 +147,7 @@ def default_overbuilt_runner(clone_dir: Path, base_commit: str) -> dict[str, Any
         check=False,
     )
     if proc.returncode not in (0, 1):
-        detail = (proc.stderr or proc.stdout or "").strip()[:200]
+        detail = _clean_excerpt(proc.stderr or proc.stdout or "", limit=200)
         raise RuntimeError(f"overbuilt audit failed ({proc.returncode}): {detail}")
     if not proc.stdout.strip():
         raise RuntimeError("overbuilt audit returned empty output")
