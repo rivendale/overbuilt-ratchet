@@ -39,9 +39,10 @@ _FORBIDDEN_AI_RE = re.compile(
     rf"|no\s+{_POLICY_MOD}(?:\s+{_POLICY_NOUN})?"
     rf"|do\s+not\s+(?:use|submit|open|send|accept|allow)\s+{_POLICY_MOD}\b"
     rf"|don't\s+(?:use|submit|open|send|accept|allow)\s+{_POLICY_MOD}\b"
-    rf"|{_POLICY_MOD}\s+{_POLICY_NOUN}\s+(?:are|is|will\s+be)\s+"
+    rf"|{_POLICY_MOD}\s+{_POLICY_NOUN}\s+(?:(?:are|is|will\s+be)\s+"
     rf"(?:not\s+allowed|not\s+accepted|not\s+welcome|not\s+permitted"
     rf"|disallowed|forbidden|banned|prohibited|rejected)"
+    rf"|(?:will|can|may)\s*not\s+be\s+(?:accepted|allowed|permitted|merged|considered))"
     rf"|{_POLICY_MOD}\s+(?:contributions?|issues?|prs?|reports?|content)\s+"
     rf"(?:disallowed|banned|rejected|prohibited)"
     rf")\b",
@@ -376,10 +377,16 @@ def scout(
         raise RuntimeError(f"all {attempted_queries} search query(ies) failed: {last_error}")
 
     results: list[CandidateRepo] = []
+    api_dropped = 0
+    last_repo_err: Exception | None = None
     for full_name in discovered:
         try:
             meta = api(f"repos/{full_name}")
-        except Exception:
+        except Exception as exc:
+            if not _is_not_found(exc):
+                api_dropped += 1
+                last_repo_err = exc
+                print(f"scout: skipped {full_name} ({exc})", file=sys.stderr)
             continue
         if (
             not isinstance(meta, dict)
@@ -408,7 +415,12 @@ def scout(
                 commit_obj = branch_data.get("commit")
                 if isinstance(commit_obj, dict):
                     head_sha = commit_obj.get("sha")
-        except Exception:
+        except Exception as exc:
+            if not _is_not_found(exc):
+                api_dropped += 1
+                last_repo_err = exc
+                print(f"scout: skipped {full_name} branch lookup ({exc})", file=sys.stderr)
+                continue
             head_sha = None
         if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
             continue
@@ -416,6 +428,8 @@ def scout(
         policy_texts = _fetch_policy_texts(api, full_name)
         if policy_texts is None:
             # Fail closed on non-404 API or decode errors so prohibited repos cannot slip through.
+            api_dropped += 1
+            print(f"scout: skipped {full_name} (policy read failed)", file=sys.stderr)
             continue
         policy = detect_ai_policy(policy_texts)
         if policy == "forbidden":
@@ -423,6 +437,8 @@ def scout(
 
         stats = _issue_stats(api, full_name, issues_cutoff_30d)
         if stats is None:
+            api_dropped += 1
+            print(f"scout: skipped {full_name} (issue stats failed)", file=sys.stderr)
             continue
         closed_30d, med_hours, outside_replies = stats
         lic_obj = meta.get("license")
@@ -451,6 +467,10 @@ def scout(
                 score=pts,
             )
         )
+
+    if discovered and api_dropped == len(discovered):
+        detail = f": {last_repo_err}" if last_repo_err else ""
+        raise RuntimeError(f"all {api_dropped} discovered repo(s) failed API checks{detail}")
 
     results.sort(key=lambda c: (-c.score, -c.stars, c.repo.lower()))
     return results

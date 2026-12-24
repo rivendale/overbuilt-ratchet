@@ -69,6 +69,9 @@ def test_detect_ai_policy_handles_nuances() -> None:
         "AI-generated content is not permitted.",
         "We do not allow AI-generated issues.",
         "AI-generated PRs will be rejected.",
+        "AI-generated PRs will not be accepted.",
+        "AI-generated issues will not be allowed.",
+        "AI-assisted PRs cannot be merged.",
         "Do not use LLMs.",
     ):
         assert scout.detect_ai_policy([phrase]) == "forbidden", f"missed ban: {phrase}"
@@ -223,22 +226,48 @@ def test_issue_stats_paginates_past_prs_and_fails_on_error() -> None:
     assert found[0].issues_closed_30d == 1
     assert found[0].median_close_hours == 12.0
 
-    # Issue endpoint failure on page 1 or page 2 excludes the repo (never scores 0)
-    routes_p1_err = {
+    # Issue endpoint failure on page 1 or page 2 excludes the failing repo (never scores 0)
+    routes_with_healthy = {
         **routes,
+        "search/code?q=ok&per_page=20": {
+            "items": [
+                {"repository": {"full_name": "org/pr-heavy"}},
+                {"repository": {"full_name": "org/healthy"}},
+            ]
+        },
+        **_valid_repo_routes("org/healthy", "f" * 40),
+    }
+    routes_p1_err = {
+        **routes_with_healthy,
         "repos/org/pr-heavy/issues?state=closed&per_page=100&sort=updated&direction=desc": (
             RuntimeError("502 bad gateway")
         ),
     }
-    assert scout.scout(["ok"], gh_api=_fake_api(routes_p1_err), now=now) == []
+    assert [c.repo for c in scout.scout(["ok"], gh_api=_fake_api(routes_p1_err), now=now)] == [
+        "org/healthy"
+    ]
 
     routes_p2_err = {
-        **routes,
+        **routes_with_healthy,
         "repos/org/pr-heavy/issues?state=closed&per_page=100&sort=updated&direction=desc&page=2": (
             RuntimeError("502 bad gateway")
         ),
     }
-    assert scout.scout(["ok"], gh_api=_fake_api(routes_p2_err), now=now) == []
+    assert [c.repo for c in scout.scout(["ok"], gh_api=_fake_api(routes_p2_err), now=now)] == [
+        "org/healthy"
+    ]
+
+    # When search succeeds but EVERY discovered repo fails API checks, raise RuntimeError
+    routes_all_repo_err = {
+        "search/code?q=ok&per_page=20": {"items": [{"repository": {"full_name": "org/pr-heavy"}}]},
+        "repos/org/pr-heavy": RuntimeError("rate limit exceeded"),
+    }
+    try:
+        scout.scout(["ok"], gh_api=_fake_api(routes_all_repo_err), now=now)
+    except RuntimeError as exc:
+        assert "failed API checks" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError when all repos fail API checks")
 
     # When EVERY search query fails, scout raises RuntimeError instead of returning []
     try:
